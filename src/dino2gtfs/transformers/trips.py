@@ -1,5 +1,7 @@
 """Transform DINO trips and their timing patterns into GTFS trips and stop times."""
+import bisect
 import logging
+import math
 import re
 import sqlite3
 from collections.abc import Mapping
@@ -7,6 +9,7 @@ from typing import Any
 
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
 from dino2gtfs.domain.id_template import IdTemplate
+from dino2gtfs.domain.haversine_function import EARTH_RADIUS, haversine
 from dino2gtfs.transformers.base_transformer import (
     Row,
     SourceKey,
@@ -44,9 +47,10 @@ DESTINATION_FIELD = re.compile(r"vehicle_destination_text\.([A-Za-z0-9_]+)")
 # Whitespace and control characters, which GTFS values must not contain (tabs and newlines break the export)
 UNSAFE_CHARACTERS = re.compile(r"[\s\x00-\x1f\x7f]+")
 
-# A route stop: LINE_CONSEC_NR, STOP_NR, STOPPING_POINT_NR, STOPPING_POINT_TYPE and the distance in meters
-# travelled from the first stop of the route.
-RouteStop = tuple[int, str, str, int, float]
+# A route stop: LINE_CONSEC_NR, STOP_NR, STOPPING_POINT_NR and STOPPING_POINT_TYPE.
+RouteStop = tuple[int, str, str, int]
+# A coordinate: latitude and longitude.
+Point = tuple[float, float]
 # A timing pattern entry: travel time from the previous stop and dwell time in seconds.
 Timing = tuple[int, int]
 
@@ -56,6 +60,65 @@ def _integer(value: str, name: str, context: str) -> int:
         return int(value)
     except ValueError as exc:
         raise InputError(f"{context}: invalid {name}: {value!r}") from exc
+
+
+def _match_stops(points: list[Point], travelled: list[float], stops: list[Point]) -> list[float]:
+    """Project the stops in order onto the shape and return their strictly increasing travelled meters.
+
+    Every stop is projected perpendicularly onto every shape segment. The segments are then chosen for all
+    stops together such that the distances never decrease and the total offset between the stops and the
+    shape is minimal. This keeps loops and nearby stops apart. The distances are rounded like in the shapes.
+    """
+    meters = EARTH_RADIUS * math.pi / 180
+    previous_alongs: list[float] = []
+    prefix: list[tuple[float, int]] = []
+    pointers: list[list[int]] = []
+    final_alongs: list[list[float]] = []
+    for position, (lat, lon) in enumerate(stops):
+        scale = math.cos(math.radians(lat)) * meters
+        planar = [((p_lon - lon) * scale, (p_lat - lat) * meters) for p_lat, p_lon in points]
+        alongs: list[float] = []
+        costs: list[float] = []
+        for index in range(len(points) - 1):
+            (ax, ay), (bx, by) = planar[index], planar[index + 1]
+            dx, dy = bx - ax, by - ay
+            squared = dx * dx + dy * dy
+            ratio = min(max(-(ax * dx + ay * dy) / squared, 0.0), 1.0) if squared else 0.0
+            along = round(travelled[index] + ratio * (travelled[index + 1] - travelled[index]), 3)
+            alongs.append(max(along, alongs[-1]) if alongs else along)
+            costs.append(math.hypot(ax + ratio * dx, ay + ratio * dy))
+
+        predecessors = [-1] * len(alongs)
+        if position:
+            for index, along in enumerate(alongs):
+                # Only predecessors with a smaller or equal distance are allowed, i.e. a prefix of the candidates
+                count = bisect.bisect_right(previous_alongs, along)
+                if count:
+                    best, predecessors[index] = prefix[count - 1]
+                    costs[index] += best
+                else:
+                    costs[index] = math.inf
+
+        prefix = []
+        for index, cost in enumerate(costs):
+            prefix.append((cost, index) if not prefix or cost < prefix[-1][0] else prefix[-1])
+
+        pointers.append(predecessors)
+        final_alongs.append(alongs)
+        previous_alongs = alongs
+
+    _, index = prefix[-1]
+    matched: list[float] = []
+    for alongs, predecessors in zip(reversed(final_alongs), reversed(pointers)):
+        matched.append(alongs[index])
+        index = predecessors[index]
+
+    # Stops projecting onto the same point (e.g. beyond a corner) still need strictly increasing distances
+    result: list[float] = []
+    for along in reversed(matched):
+        result.append(round(max(along, result[-1] + 0.001), 3) if result else along)
+
+    return result
 
 
 def _time(seconds: int) -> str:
@@ -96,13 +159,15 @@ class TripsTransformer(TransformerBase):
 
         # Step 2: validate the DINO source tables
         trip_columns = _columns(database, "trip", (*TRIP_KEY, "TIMING_GROUP_NR", "DEPARTURE_TIME", "DAY_ATTRIBUTE_NR"))
-        _columns(database, "route", (*LINE_KEY, "LINE_CONSEC_NR", "STOP_NR", "STOPPING_POINT_NR", "LENGTH"))
+        _columns(database, "route", (*LINE_KEY, "LINE_CONSEC_NR", "STOP_NR", "STOPPING_POINT_NR"))
         _columns(database, "timing_pattern", (*LINE_KEY, "LINE_CONSEC_NR", "TIMING_GROUP_NR", "TT_REL"))
         if self._template is not None:
             self.validate_template_fields(self._template, {"trip": trip_columns})
 
         # Step 3: read the resolved route, service, shape and stop IDs from the mapping tables
         self._read_mappings(database)
+        if self._shapes_enabled:
+            self._read_shape_geometry(database)
 
         # Step 4: read route stops, timing patterns and trip specific dwell times
         self._read_route_stops(database)
@@ -251,37 +316,37 @@ class TripsTransformer(TransformerBase):
 
     def _read_route_stops(self, database: sqlite3.Connection) -> None:
         """Read the ordered stops of each route with their cumulative distance."""
-        segments: dict[SourceKey, list[tuple[int, str, str, int, float]]] = {}
+        self._route_stops: dict[SourceKey, list[RouteStop]] = {}
         for rowid, row in _rows(database, "route"):
             context = f"route.din row {rowid}"
             stop_type = _optional(row, "STOPPING_POINT_TYPE")
-            length = _required(row, "LENGTH", context)
-            try:
-                distance = float(length)
-            except ValueError as exc:
-                raise InputError(f"{context}: invalid LENGTH: {length!r}") from exc
-
-            if distance < 0:
-                raise InputError(f"{context}: invalid LENGTH: {length!r}")
-
-            segments.setdefault(_source_key(row, LINE_KEY, context), []).append((
+            self._route_stops.setdefault(_source_key(row, LINE_KEY, context), []).append((
                 _integer(_required(row, "LINE_CONSEC_NR", context), "LINE_CONSEC_NR", context),
                 _required(row, "STOP_NR", context), _required(row, "STOPPING_POINT_NR", context),
                 int(stop_type) if stop_type is not None and re.fullmatch(r"-?\d+", stop_type.strip()) else 0,
-                distance,
             ))
 
-        # The LENGTH of a stop is the distance from its predecessor, so the first stop starts at 0
-        self._route_stops: dict[SourceKey, list[RouteStop]] = {}
-        for key, stops in segments.items():
+        for stops in self._route_stops.values():
             stops.sort()
-            travelled = 0.0
-            ordered: list[RouteStop] = []
-            for index, (consecutive, stop, point, stop_type, distance) in enumerate(stops):
-                travelled += distance if index else 0.0
-                ordered.append((consecutive, stop, point, stop_type, round(travelled, 3)))
 
-            self._route_stops[key] = ordered
+    def _read_shape_geometry(self, database: sqlite3.Connection) -> None:
+        """Read the shape points with their travelled meters, and the stop coordinates, for matching stops."""
+        self._shape_points: dict[str, tuple[list[Point], list[float]]] = {}
+        for shape_id, lat, lon in database.execute(
+            "SELECT shape_id, shape_pt_lat, shape_pt_lon FROM gtfs_shapes ORDER BY shape_id, shape_pt_sequence"
+        ):
+            points, travelled = self._shape_points.setdefault(shape_id, ([], []))
+            # Same accumulation and rounding as the shapes transformer
+            distance = (travelled[-1] if travelled else 0.0) + (haversine(points[-1], (lat, lon)) if points else 0.0)
+            points.append((lat, lon))
+            travelled.append(distance)
+
+        self._stop_positions: dict[str, Point] = {
+            row[0]: (row[1], row[2]) for row in database.execute(
+                "SELECT stop_id, stop_lat, stop_lon FROM gtfs_stops WHERE stop_lat IS NOT NULL AND stop_lon IS NOT NULL"
+            )
+        }
+        self._stop_distances: dict[tuple[str, tuple[str, ...]], list[float | None]] = {}
 
     def _read_timings(self, database: sqlite3.Connection) -> None:
         """Read the travel and dwell times of each timing group and route position."""
@@ -397,6 +462,9 @@ class TripsTransformer(TransformerBase):
             LOGGER.warning("%s: trip %r has no stop times; skipped", context, identifier)
             return None
 
+        if shape_id is not None:
+            self._apply_distances(shape_id, stop_rows, context)
+
         trip_headsign = None
         if self._headsigns_enabled:
             destination = self._trip_destination(key, stops)
@@ -434,7 +502,7 @@ class TripsTransformer(TransformerBase):
         overrides = self._trip_dwell.get((key[0], key[1], key[4]), {})
         result: dict[int, tuple[int, int]] = {}
         departure = start
-        for index, (consecutive, _, _, stop_type, _) in enumerate(stops):
+        for index, (consecutive, _, _, stop_type) in enumerate(stops):
             entry = timing.get(consecutive)
             if entry is None:
                 raise InputError(
@@ -463,7 +531,7 @@ class TripsTransformer(TransformerBase):
         changes = self._trip_vdt.get(key, [])
         branch = self._branches.get((key[0], key[1]))
         rows: list[Row] = []
-        for consecutive, stop, point, stop_type, distance in stops:
+        for consecutive, stop, point, stop_type in stops:
             if stop_type in OMITTED_TYPES:
                 continue
 
@@ -475,11 +543,33 @@ class TripsTransformer(TransformerBase):
                 "trip_id": identifier, "arrival_time": _time(arrival), "departure_time": _time(departure),
                 "stop_id": self._stop_id(key[0], stop, point, context), "stop_sequence": len(rows) + 1,
                 "stop_headsign": self._headsign_text(self._destination(key[0], branch or "", active[-1])) if active else None,
-                "pickup_type": pickup, "drop_off_type": drop_off,
-                "shape_dist_traveled": distance if self._shapes_enabled else None,
+                "pickup_type": pickup, "drop_off_type": drop_off, "shape_dist_traveled": None,
             })
 
         return rows
+
+    def _apply_distances(self, shape_id: str, stop_rows: list[Row], context: str) -> None:
+        """Set shape_dist_traveled in meters by matching the stops in order onto the shape; cached per shape."""
+        stop_ids = tuple(row["stop_id"] for row in stop_rows)
+        cache_key = (shape_id, stop_ids)
+        if cache_key not in self._stop_distances:
+            geometry = self._shape_points.get(shape_id)
+            distances: list[float | None] = [None] * len(stop_ids)
+            if geometry is not None and len(geometry[0]) >= 2:
+                positions = []
+                for stop_id in stop_ids:
+                    position = self._stop_positions.get(stop_id)
+                    if position is None:
+                        raise InputError(f"{context}: stop {stop_id!r} has no coordinates to match it onto its shape")
+
+                    positions.append(position)
+
+                distances = _match_stops(*geometry, positions)
+
+            self._stop_distances[cache_key] = distances
+
+        for row, distance in zip(stop_rows, self._stop_distances[cache_key]):
+            row["shape_dist_traveled"] = distance
 
     def _destination(self, version: str, branch: str, number: str) -> Row | None:
         """Find a destination text by branch, falling back to texts without branch."""

@@ -8,6 +8,7 @@ from typing import Any
 
 from dino2gtfs.domain.douglas_peucker_algorithm import douglas_peucker
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
+from dino2gtfs.domain.haversine_function import EARTH_RADIUS, haversine
 from dino2gtfs.transformers.base_transformer import (
     Row,
     SourceKey,
@@ -29,7 +30,6 @@ ROUTE_KEY = ("VERSION", "LINE_NR", "STR_LINE_VAR", "LINE_DIR_NR")
 # DINO columns of a link end point (stop number, stop area number, stopping point number)
 LINK_ORIGIN = ("ORIG_STOP_NR", "ORIG_STOP_AREA_NR", "STOPPING_POINT_NR")
 LINK_DESTINATION = ("DEST_STOP_NR", "DEST_STOP_AREA_NR", "DEST_STOPPING_POINT_NR")
-EARTH_RADIUS = 6371008.8
 # Douglas-Peucker tolerance in meters for shapes; deviations below it are not visible on a map
 SIMPLIFICATION_TOLERANCE = 2.0
 # DINO columns of a stopping point as shown in messages
@@ -43,13 +43,6 @@ Point = tuple[float, float]
 PointKey = tuple[str, str, str]
 # A version shape: its (version, hash) identity.
 ShapeKey = tuple[str, str]
-
-
-def _distance(first: Point, second: Point) -> float:
-    """Return the great-circle distance of two points in meters."""
-    lat1, lon1, lat2, lon2 = map(math.radians, (*first, *second))
-    a = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
-    return 2 * EARTH_RADIUS * math.asin(math.sqrt(a))
 
 
 def _simplify(path: list[Point]) -> list[Point]:
@@ -188,7 +181,14 @@ class ShapesTransformer(TransformerBase):
 
             contexts[identifier] = context
             shape_ids[final] = identifier
-            rows.extend(self._shape_rows(identifier, _simplify(version_shapes[route_shapes[key]][0])))
+            shape_key = route_shapes[key]
+            path = list(_simplify(version_shapes[shape_key][0]))
+            # The shape must start and end exactly at the first and last stop of the route
+            if len(path) >= 2:
+                path[0] = self._position(key[0], sequences[shape_key][0], context)
+                path[-1] = self._position(key[0], sequences[shape_key][-1], context)
+
+            rows.extend(self._shape_rows(identifier, path))
 
         # Step 8: write the shapes and map every source route to its shape
         self.insert_with_configuration(database, "shapes", GTFS_FIELDS, rows, defaults, overrides)
@@ -353,11 +353,6 @@ class ShapesTransformer(TransformerBase):
 
             path.extend(point for point in vertices if not path or point != path[-1])
 
-        # the shape must start and end exactly at the first and last stop of the route
-        if len(path) >= 2:
-            path[0] = self._position(version, sequence[0], context)
-            path[-1] = self._position(version, sequence[-1], context)
-
         return path
 
     def _position(self, version: str, point: PointKey, context: str) -> Point:
@@ -396,7 +391,7 @@ class ShapesTransformer(TransformerBase):
         distance = 0.0
         for index, point in enumerate(path):
             if index:
-                distance += _distance(path[index - 1], point)
+                distance += haversine(path[index - 1], point)
 
             rows.append({
                 "shape_id": identifier, "shape_pt_lat": point[0], "shape_pt_lon": point[1],

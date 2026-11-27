@@ -4,6 +4,7 @@ import pytest
 
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
 from dino2gtfs.infrastructure.sqlite import temporary_database
+from dino2gtfs.domain.haversine_function import haversine
 from dino2gtfs.transformers.trips import TripsTransformer
 
 
@@ -81,6 +82,20 @@ def add_line(db, shape=True, start="86100", restriction=None, bikes=None):
     ])
     if shape:
         db.execute("INSERT INTO map_route_2_shapes VALUES ('1', 'L', 'V', '1', 'shape:1:L:V:1')")
+        add_shape(db, "shape:1:L:V:1", [(0.0, 0.0), (0.0, 0.001), (0.0, 0.002), (0.0, 0.003)])
+        add_stop_positions(db, {f"S{stop}": (0.0, 0.001 * index) for index, stop in enumerate("ABCD")})
+
+
+def add_shape(db, shape_id, points):
+    db.executemany("INSERT INTO gtfs_shapes (shape_id, shape_pt_lat, shape_pt_lon, shape_pt_sequence) VALUES (?, ?, ?, ?)", [
+        (shape_id, lat, lon, index) for index, (lat, lon) in enumerate(points)
+    ])
+
+
+def add_stop_positions(db, positions):
+    db.executemany("INSERT INTO gtfs_stops (stop_id, stop_lat, stop_lon) VALUES (?, ?, ?)", [
+        (stop_id, lat, lon) for stop_id, (lat, lon) in positions.items()
+    ])
 
 
 def stop_times(db):
@@ -111,25 +126,84 @@ def test_trip_and_stop_times_use_mapped_ids_and_timing_pattern():
         ]
 
 
-def test_shape_dist_traveled_accumulates_route_lengths_including_omitted_stops():
+def test_shape_dist_traveled_matches_stops_onto_the_shape_in_shape_units():
     with temporary_database() as db:
         create_tables(db)
         add_line(db)
 
         transform(db)
 
+        step = round(haversine((0.0, 0.0), (0.0, 0.001)), 3)
         assert db.execute(
             "SELECT stop_id, shape_dist_traveled FROM gtfs_stop_times ORDER BY stop_sequence"
-        ).fetchall() == [("SA", 0.0), ("SC", 300.0), ("SD", 600.0)]
+        ).fetchall() == [("SA", 0.0), ("SC", pytest.approx(2 * step, abs=0.002)), ("SD", pytest.approx(3 * step, abs=0.002))]
+        # The distances equal the shape point distances as written by the shapes transformer
+        assert db.execute("SELECT shape_dist_traveled FROM gtfs_stop_times WHERE stop_id = 'SA'").fetchone() == (0.0,)
 
 
-def test_missing_route_length_fails():
+def test_loop_trip_gets_increasing_distances_and_distances_are_cached_per_shape():
     with temporary_database() as db:
         create_tables(db)
         add_line(db)
-        db.execute("UPDATE dino_route SET LENGTH = '' WHERE LINE_CONSEC_NR = '3'")
+        db.execute("DELETE FROM gtfs_shapes")
+        db.execute("DELETE FROM gtfs_stops")
+        add_shape(db, "shape:1:L:V:1", [(0.0, 0.0), (0.0, 0.001), (0.001, 0.001), (0.0, 0.0)])
+        add_stop_positions(db, {"SA": (0.0, 0.0), "SB": (0.0, 0.001), "SC": (0.001, 0.001), "SD": (0.0, 0.0)})
+        db.execute("UPDATE dino_route SET STOPPING_POINT_TYPE = '0'")
+        db.execute("INSERT INTO dino_trip VALUES ('1', 'L', 'V', '1', 'T2', '4712', 'G', '3600', 'D1', NULL, NULL, NULL)")
 
-        with pytest.raises(InputError, match=r"route\.din row 3"):
+        transform(db)
+
+        distances = db.execute(
+            "SELECT trip_id, stop_id, shape_dist_traveled FROM gtfs_stop_times ORDER BY trip_id, stop_sequence"
+        ).fetchall()
+        assert [row[1] for row in distances[:4]] == ["SA", "SB", "SC", "SD"]
+        values = [row[2] for row in distances[:4]]
+        assert values[0] == 0.0 and values == sorted(values) and len(set(values)) == 4
+        assert [row[2] for row in distances[4:]] == values
+
+
+def test_stops_are_projected_onto_the_segments_and_stay_strictly_increasing():
+    with temporary_database() as db:
+        create_tables(db)
+        add_line(db)
+        db.execute("DELETE FROM gtfs_shapes")
+        db.execute("DELETE FROM gtfs_stops")
+        db.execute("UPDATE dino_route SET STOPPING_POINT_TYPE = '0'")
+        add_shape(db, "shape:1:L:V:1", [(0.0, 0.0), (0.0, 0.002), (0.002, 0.002)])
+        # B and C lie beyond the corner and project onto the same point; D is off the line between two vertices
+        add_stop_positions(db, {
+            "SA": (0.0, 0.0), "SB": (-0.0005, 0.0021), "SC": (-0.0003, 0.0022), "SD": (0.001, 0.0021),
+        })
+
+        transform(db)
+
+        values = [row[0] for row in db.execute(
+            "SELECT shape_dist_traveled FROM gtfs_stop_times ORDER BY stop_sequence"
+        )]
+        corner = round(haversine((0.0, 0.0), (0.0, 0.002)), 3)
+        assert values[0] == 0.0 and values == sorted(set(values))
+        assert values[1] == pytest.approx(corner, abs=0.01) and values[2] == pytest.approx(corner, abs=0.01)
+        assert values[3] == pytest.approx(corner + round(haversine((0.0, 0.002), (0.001, 0.002)), 3), abs=0.01)
+
+
+def test_trip_without_shape_has_no_distances():
+    with temporary_database() as db:
+        create_tables(db)
+        add_line(db, shape=False)
+
+        transform(db)
+
+        assert db.execute("SELECT DISTINCT shape_dist_traveled FROM gtfs_stop_times").fetchall() == [(None,)]
+
+
+def test_stop_without_coordinates_fails():
+    with temporary_database() as db:
+        create_tables(db)
+        add_line(db)
+        db.execute("DELETE FROM gtfs_stops WHERE stop_id = 'SC'")
+
+        with pytest.raises(InputError, match="SC"):
             transform(db)
 
 
