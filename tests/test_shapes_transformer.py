@@ -91,6 +91,52 @@ def test_shape_follows_link_geometry_between_final_stops():
         assert db.execute("SELECT * FROM map_route_2_shapes").fetchall() == [("1", "L", "V", "1", "shape:1:L:V:1")]
 
 
+def test_collinear_geometry_points_are_simplified_once():
+    with temporary_database() as db:
+        create_tables(db)
+        add_stop(db, "1", "A", 50.0, 8.0)
+        add_stop(db, "1", "B", 50.0, 8.3)
+        add_route(db, "1", "L", ["A", "B"], links=False)
+        db.execute("INSERT INTO dino_link VALUES ('1', 'K1', 'A', '1', '1', 'B', '1', '1')")
+        db.executemany("INSERT INTO dino_link_geometry VALUES ('1', 'K1', ?, ?, ?)", [
+            ("1", "8.0", "50.0"), ("2", "8.1", "50.0"), ("3", "8.2", "50.0"), ("4", "8.3", "50.0"),
+        ])
+
+        transform(db)
+
+        assert [point[:3] for point in shape(db, "shape:1:L:V:1")] == [(50.0, 8.0, 0), (50.0, 8.3, 1)]
+
+
+def test_disabled_shapes_feature_generates_nothing():
+    with temporary_database() as db:
+        create_tables(db)
+        add_stop(db, "1", "A", 50.0, 8.0)
+        add_stop(db, "1", "B", 50.0, 8.2)
+        add_route(db, "1", "L", ["A", "B"])
+
+        transform(db, {**SETTINGS, "features": {"shapes": False}})
+
+        assert db.execute("SELECT COUNT(*) FROM gtfs_shapes").fetchone() == (0,)
+        assert db.execute("SELECT COUNT(*) FROM map_route_2_shapes").fetchone() == (0,)
+
+
+def test_shape_starts_and_ends_at_first_and_last_stop():
+    with temporary_database() as db:
+        create_tables(db)
+        add_stop(db, "1", "A", 50.0, 8.0)
+        add_stop(db, "1", "B", 50.0, 8.2)
+        add_route(db, "1", "L", ["A", "B"], links=False)
+        db.execute("INSERT INTO dino_link VALUES ('1', 'K1', 'A', '1', '1', 'B', '1', '1')")
+        db.executemany("INSERT INTO dino_link_geometry VALUES ('1', 'K1', ?, ?, ?)", [
+            ("1", "8.001", "50.001"), ("2", "8.1", "50.1"), ("3", "8.199", "50.001"),
+        ])
+
+        transform(db)
+
+        points = shape(db, "shape:1:L:V:1")
+        assert [point[:2] for point in points] == [(50.0, 8.0), (50.1, 8.1), (50.0, 8.2)]
+
+
 def test_missing_geometry_falls_back_to_stops_with_warning(caplog):
     with temporary_database() as db:
         create_tables(db)

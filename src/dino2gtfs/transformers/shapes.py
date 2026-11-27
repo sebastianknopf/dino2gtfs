@@ -6,6 +6,7 @@ import sqlite3
 from collections.abc import Mapping
 from typing import Any
 
+from dino2gtfs.domain.douglas_peucker_algorithm import douglas_peucker
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
 from dino2gtfs.transformers.base_transformer import (
     Row,
@@ -29,6 +30,8 @@ ROUTE_KEY = ("VERSION", "LINE_NR", "STR_LINE_VAR", "LINE_DIR_NR")
 LINK_ORIGIN = ("ORIG_STOP_NR", "ORIG_STOP_AREA_NR", "STOPPING_POINT_NR")
 LINK_DESTINATION = ("DEST_STOP_NR", "DEST_STOP_AREA_NR", "DEST_STOPPING_POINT_NR")
 EARTH_RADIUS = 6371008.8
+# Douglas-Peucker tolerance in meters for shapes; deviations below it are not visible on a map
+SIMPLIFICATION_TOLERANCE = 2.0
 # DINO columns of a stopping point as shown in messages
 STOPPING_POINT_KEY = "(VERSION, STOP_NR, STOP_AREA_NR, STOPPING_POINT_NR)"
 
@@ -47,6 +50,21 @@ def _distance(first: Point, second: Point) -> float:
     lat1, lon1, lat2, lon2 = map(math.radians, (*first, *second))
     a = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
     return 2 * EARTH_RADIUS * math.asin(math.sqrt(a))
+
+
+def _simplify(path: list[Point]) -> list[Point]:
+    """Simplify a shape once, projecting it to local planar meters around its first point."""
+    if len(path) < 3:
+        return path
+
+    origin_lat, origin_lon = path[0]
+    scale = math.cos(math.radians(origin_lat))
+    meters = EARTH_RADIUS * math.pi / 180
+    planar = [((lon - origin_lon) * scale * meters, (lat - origin_lat) * meters) for lat, lon in path]
+    kept = douglas_peucker(planar, SIMPLIFICATION_TOLERANCE)
+    # Map the kept planar points back to their original coordinates
+    lookup = dict(zip(planar, path))
+    return [lookup[point] for point in kept]
 
 
 def _integer(value: str, name: str, context: str) -> int:
@@ -85,6 +103,12 @@ class ShapesTransformer(TransformerBase):
         return ":".join(components or self.fingerprint_components(sources, context))
 
     def transform(self, database: sqlite3.Connection, settings: Mapping[str, Any]) -> None:
+        # Step 0: shapes are only generated when the feature is enabled
+        features = settings.get("features")
+        if isinstance(features, Mapping) and features.get("shapes", True) is False:
+            LOGGER.info("shapes feature disabled; no shapes generated")
+            return
+
         # Step 1: read and validate the configuration
         defaults = self.configured_fields(database, settings, "shapes", "defaults")
         overrides = self.configured_fields(database, settings, "shapes", "overrides")
@@ -164,7 +188,7 @@ class ShapesTransformer(TransformerBase):
 
             contexts[identifier] = context
             shape_ids[final] = identifier
-            rows.extend(self._shape_rows(identifier, version_shapes[route_shapes[key]][0]))
+            rows.extend(self._shape_rows(identifier, _simplify(version_shapes[route_shapes[key]][0])))
 
         # Step 8: write the shapes and map every source route to its shape
         self.insert_with_configuration(database, "shapes", GTFS_FIELDS, rows, defaults, overrides)
@@ -328,6 +352,11 @@ class ShapesTransformer(TransformerBase):
                 vertices = [self._position(version, origin, context), self._position(version, destination, context)]
 
             path.extend(point for point in vertices if not path or point != path[-1])
+
+        # the shape must start and end exactly at the first and last stop of the route
+        if len(path) >= 2:
+            path[0] = self._position(version, sequence[0], context)
+            path[-1] = self._position(version, sequence[-1], context)
 
         return path
 
