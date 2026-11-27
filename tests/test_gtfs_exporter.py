@@ -59,6 +59,35 @@ def test_exports_all_tables_and_streams_gtfs_values(tmp_path, caplog):
     assert "empty GTFS tables are included" in caplog.text
 
 
+def test_unused_services_and_shapes_are_not_exported(tmp_path, caplog):
+    destination = tmp_path / "feed.zip"
+    with temporary_database() as db:
+        db.execute("INSERT INTO gtfs_routes (route_id, route_type) VALUES ('r', 3)")
+        db.execute("INSERT INTO gtfs_stops (stop_id, stop_name) VALUES ('s', 'Unused stop')")
+        db.executemany(
+            "INSERT INTO gtfs_calendar VALUES (?, 1, 1, 1, 1, 1, 1, 1, '20000101', '20000102')",
+            [("used",), ("unused",)],
+        )
+        db.execute("INSERT INTO gtfs_calendar_dates (service_id, date, exception_type) VALUES ('unused', '20000101', 1)")
+        db.execute("INSERT INTO gtfs_calendar_dates (service_id, date, exception_type) VALUES ('dates_only', '20000101', 1)")
+        db.executemany("INSERT INTO gtfs_shapes (shape_id, shape_pt_lat, shape_pt_lon, shape_pt_sequence) VALUES (?, 0, 0, ?)",
+                       [("used", 0), ("unused", 0), ("unused", 1), ("unused", 2)])
+        db.executemany("INSERT INTO gtfs_trips (trip_id, route_id, service_id, shape_id) VALUES (?, 'r', ?, ?)",
+                       [("t1", "used", "used"), ("t2", "used", None)])
+        with caplog.at_level(logging.INFO):
+            GtfsExporter().export_archive(db, destination, {})
+
+    with ZipFile(destination) as archive:
+        assert [row["service_id"] for row in _csv(archive, "calendar.txt")] == ["used"]
+        assert _csv(archive, "calendar_dates.txt") == []
+        assert [row["shape_id"] for row in _csv(archive, "shapes.txt")] == ["used"]
+        assert len(_csv(archive, "trips.txt")) == 2
+        assert [row["stop_id"] for row in _csv(archive, "stops.txt")] == ["s"]
+        assert len(_csv(archive, "routes.txt")) == 1
+
+    assert "2 services and 1 shapes without any reference not exported" in caplog.text
+
+
 def test_conditional_headers_and_conflicting_network_data(tmp_path, caplog):
     destination = tmp_path / "feed.zip"
     with temporary_database() as db:
