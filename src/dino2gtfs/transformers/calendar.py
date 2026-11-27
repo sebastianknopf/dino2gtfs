@@ -140,7 +140,11 @@ class CalendarTransformer(TransformerBase):
         for key, (identifier, context, lines) in services.items():
             dates = frozenset(self._service_dates(key, lines, context))
             if not dates:
-                LOGGER.warning("%s: service %r has no active dates; no calendar rows written", context, identifier)
+                LOGGER.warning(
+                    "%s: service %r has no active dates; written as a service without any active weekday", 
+                    context, identifier,
+                )
+                calendar_rows.append(self._empty_service(identifier, key[0]))
                 merged_ids[key] = identifier
                 continue
 
@@ -346,6 +350,19 @@ class CalendarTransformer(TransformerBase):
             dates |= days
 
         return dates
+
+    def _empty_service(self, identifier: str, version: str) -> dict[str, object]:
+        """Create a calendar row without active weekdays spanning the period of the version."""
+        period = self._periods.get(version)
+        if not period:
+            raise InputError(f"version.din has no entry for VERSION {version!r}")
+
+        names = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+        return {
+            "service_id": identifier, **{name: 0 for name in names},
+            "start_date": date.fromordinal(min(period)).strftime("%Y%m%d"),
+            "end_date": date.fromordinal(max(period)).strftime("%Y%m%d"),
+        }
 
     @staticmethod
     def _consolidate(

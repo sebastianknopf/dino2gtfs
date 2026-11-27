@@ -110,7 +110,10 @@ def test_exceptions_preserve_exact_dates_and_empty_services_keep_their_mapping(c
 
         assert expand(db, "service:1:A1") == weekdays_in((2026, 1, 5), 14) - {date(2026, 1, 7)}
         assert db.execute("SELECT date, exception_type FROM gtfs_calendar_dates").fetchall() == [("20260107", 2)]
-        assert db.execute("SELECT COUNT(*) FROM gtfs_calendar WHERE service_id = 'service:1:A2'").fetchone() == (0,)
+        assert db.execute(
+            "SELECT monday + tuesday + wednesday + thursday + friday + saturday + sunday, start_date, end_date "
+            "FROM gtfs_calendar WHERE service_id = 'service:1:A2'"
+        ).fetchall() == [(0, "20260105", "20260118")]
         assert db.execute("SELECT COUNT(*) FROM map_calendar_2_calendar").fetchone() == (2,)
         assert any(
             record.levelno >= logging.WARNING and "has no active dates" in record.getMessage()
@@ -175,7 +178,10 @@ def test_equal_or_missing_priority_prefers_the_last_version(priorities, winner):
 
         losing = "1" if winner == "2" else "2"
         assert expand(db, f"service:{winner}:A1") == weekdays_in((2026, 1, 5), 14)
-        assert db.execute("SELECT COUNT(*) FROM gtfs_calendar WHERE service_id = ?", (f"service:{losing}:A1",)).fetchone() == (0,)
+        assert db.execute(
+            "SELECT monday + tuesday + wednesday + thursday + friday + saturday + sunday "
+            "FROM gtfs_calendar WHERE service_id = ?", (f"service:{losing}:A1",)
+        ).fetchone() == (0,)
         assert db.execute("SELECT COUNT(*) FROM map_calendar_2_calendar").fetchone() == (2,)
 
 
