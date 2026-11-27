@@ -164,6 +164,14 @@ class TripsTransformer(TransformerBase):
         self._stop_time_defaults = self.configured_fields(database, settings, "stop_times", "defaults")
         self._stop_time_overrides = self.configured_fields(database, settings, "stop_times", "overrides")
 
+        features = settings.get("features")
+        features = features if isinstance(features, Mapping) else {}
+        self._shapes_enabled = features.get("shapes", True) is not False
+        self._headsigns_enabled = features.get("headsigns", True) is not False
+        if not self._headsigns_enabled:
+            self._stop_time_defaults.pop("stop_headsign", None)
+            self._stop_time_overrides.pop("stop_headsign", None)
+
         # The trip headsign is resolved per trip, so it is not applied as a plain default or override
         self._headsign_default = self._defaults.pop("trip_headsign", None)
         self._headsign_override = self._overrides.pop("trip_headsign", None)
@@ -208,7 +216,7 @@ class TripsTransformer(TransformerBase):
     # -- source reading ------------------------------------------------------------------------
 
     def _read_mappings(self, database: sqlite3.Connection) -> None:
-        """Read the GTFS IDs of routes, services, shapes and stops by their DINO source keys."""
+        """Read the GTFS IDs of routes, services, shapes and stops, and the stop names, by their source keys."""
         self._route_ids: dict[SourceKey, str] = {
             tuple(row[:4]): row[4] for row in database.execute(
                 "SELECT VERSION, LINE_NR, STR_LINE_VAR, LINE_DIR_NR, gtfs_id FROM map_line_2_routes"
@@ -233,6 +241,11 @@ class TripsTransformer(TransformerBase):
         self._station_ids: dict[SourceKey, str] = {
             (row[0], row[1]): row[2] for row in database.execute(
                 "SELECT VERSION, STOP_ID, gtfs_id FROM map_stop_2_stops"
+            )
+        }
+        self._stop_names: dict[str, str] = {
+            row[0]: row[1] for row in database.execute(
+                "SELECT stop_id, stop_name FROM gtfs_stops WHERE stop_name IS NOT NULL AND TRIM(stop_name) <> ''"
             )
         }
 
@@ -305,13 +318,17 @@ class TripsTransformer(TransformerBase):
     def _read_headsigns(self, database: sqlite3.Connection) -> None:
         """Read the destination texts and the destination changes along each trip."""
         self._branches: dict[SourceKey, str] = {}
+        self._texts: dict[SourceKey, Row] = {}
+        self._trip_vdt: dict[SourceKey, list[tuple[int, str]]] = {}
+        if not self._headsigns_enabled:
+            return
+
         if _columns(database, "line", ("VERSION", "LINE_NR"), optional=True):
             for rowid, row in _rows(database, "line"):
                 context = f"line.din row {rowid}"
                 self._branches[_source_key(row, ("VERSION", "LINE_NR"), context)] = _optional(row, "BRANCH_NR") or ""
 
         # The branch of a destination text is optional; texts without branch are valid for every branch
-        self._texts: dict[SourceKey, Row] = {}
         columns = _columns(database, "vehicle_destination_text", ("VERSION", "VDT_NR"), optional=True)
         missing = self._headsign_fields - columns if columns else set()
         if missing:
@@ -325,7 +342,6 @@ class TripsTransformer(TransformerBase):
             branch = _optional(row, "BRANCH_NR") or ""
             self._texts[(*_source_key(row, ("VERSION",), context), branch, _required(row, "VDT_NR", context))] = row
 
-        self._trip_vdt: dict[SourceKey, list[tuple[int, str]]] = {}
         required = (*TRIP_KEY, "LINE_CONSEC_NR", "VDT_NR")
         if _columns(database, "trip_vdt", required, optional=True):
             for rowid, row in _rows(database, "trip_vdt"):
@@ -361,9 +377,11 @@ class TripsTransformer(TransformerBase):
                 f"{restriction!r} in map_calendar_2_calendar"
             )
 
-        shape_id = self._shape_ids.get(line_key)
-        if shape_id is None:
-            LOGGER.warning("%s: trip %r has no shape", context, identifier)
+        shape_id = None
+        if self._shapes_enabled:
+            shape_id = self._shape_ids.get(line_key)
+            if shape_id is None:
+                LOGGER.warning("%s: trip %r has no shape", context, identifier)
 
         if direction not in ("1", "2"):
             raise InputError(f"{context}: invalid LINE_DIR_NR: {direction!r}")
@@ -379,20 +397,23 @@ class TripsTransformer(TransformerBase):
             LOGGER.warning("%s: trip %r has no stop times; skipped", context, identifier)
             return None
 
-        destination = self._trip_destination(key, stops)
-        source_headsign = self._headsign_text(destination)
-        trip_headsign = self._resolve_headsign(source_headsign, destination)
-        if trip_headsign is None and not any(stop["stop_headsign"] for stop in stop_rows):
-            LOGGER.warning("%s: no headsign found for trip %r or its stop times", context, identifier)
+        trip_headsign = None
+        if self._headsigns_enabled:
+            destination = self._trip_destination(key, stops)
+            source_headsign = self._headsign_text(destination)
+            trip_headsign = self._resolve_headsign(source_headsign, destination)
+            if trip_headsign is None:
+                # Fall back to the name of the last stop
+                trip_headsign = self._stop_names.get(stop_rows[-1]["stop_id"])
 
-        # A stop headsign is only needed where the destination text differs from the trip's
-        for stop in stop_rows:
-            if stop["stop_headsign"] == source_headsign:
-                stop["stop_headsign"] = None
+            # A stop headsign is only needed where the destination text differs from the trip's
+            for stop in stop_rows:
+                if stop["stop_headsign"] == source_headsign:
+                    stop["stop_headsign"] = None
 
         return {
             "trip_id": identifier, "route_id": route_id, "service_id": service_id,
-            "trip_headsign": trip_headsign, "trip_short_name": _optional(row, "TRIP_ID_PRINTING"),
+            "trip_headsign": trip_headsign, "trip_short_name": _optional(row, "TRAIN_NR"),
             "direction_id": int(direction) - 1, "shape_id": shape_id,
             "bikes_allowed": BIKES_ALLOWED.get((_optional(row, "BIKE_ALLOWED") or "").strip(), 0),
         }, stop_rows
@@ -454,7 +475,8 @@ class TripsTransformer(TransformerBase):
                 "trip_id": identifier, "arrival_time": _time(arrival), "departure_time": _time(departure),
                 "stop_id": self._stop_id(key[0], stop, point, context), "stop_sequence": len(rows) + 1,
                 "stop_headsign": self._headsign_text(self._destination(key[0], branch or "", active[-1])) if active else None,
-                "pickup_type": pickup, "drop_off_type": drop_off, "shape_dist_traveled": distance,
+                "pickup_type": pickup, "drop_off_type": drop_off,
+                "shape_dist_traveled": distance if self._shapes_enabled else None,
             })
 
         return rows
@@ -465,8 +487,8 @@ class TripsTransformer(TransformerBase):
 
     def _trip_destination(self, key: SourceKey, stops: list[RouteStop]) -> Row | None:
         """Use the destination text that is valid at the first passenger stop as the trip's destination."""
-        first = next((stop[0] for stop in stops if stop[3] not in OMITTED_TYPES), None)
-        active = [vdt for position, vdt in self._trip_vdt.get(key, []) if first is not None and position <= first]
+        first = next(stop[0] for stop in stops if stop[3] not in OMITTED_TYPES)
+        active = [vdt for position, vdt in self._trip_vdt.get(key, []) if position <= first]
         branch = self._branches.get((key[0], key[1]), "")
         return self._destination(key[0], branch, active[-1]) if active else None
 

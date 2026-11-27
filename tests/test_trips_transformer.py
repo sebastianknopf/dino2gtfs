@@ -19,7 +19,7 @@ def transform(db, settings=SETTINGS):
 def create_tables(db):
     db.execute(
         "CREATE TABLE dino_trip (VERSION TEXT, LINE_NR TEXT, STR_LINE_VAR TEXT, LINE_DIR_NR TEXT, TRIP_ID TEXT, "
-        "TRIP_ID_PRINTING TEXT, TIMING_GROUP_NR TEXT, DEPARTURE_TIME TEXT, DAY_ATTRIBUTE_NR TEXT, RESTRICTION TEXT, "
+        "TRAIN_NR TEXT, TIMING_GROUP_NR TEXT, DEPARTURE_TIME TEXT, DAY_ATTRIBUTE_NR TEXT, RESTRICTION TEXT, "
         "GLOBAL_ID TEXT, BIKE_ALLOWED TEXT)"
     )
     db.execute(
@@ -189,6 +189,24 @@ def test_stop_headsign_is_free_of_whitespace_and_control_characters():
         assert [row[6] for row in stop_times(db)] == [None, "Be ta", "Be ta"]
 
 
+def test_disabled_features_suppress_shape_distance_and_headsigns(caplog):
+    settings = {**SETTINGS, "features": {"shapes": False, "headsigns": False}}
+    with temporary_database() as db:
+        create_tables(db)
+        add_line(db)
+        add_branchless_destination(db)
+
+        with caplog.at_level(logging.WARNING):
+            transform(db, settings)
+
+        assert db.execute("SELECT trip_headsign FROM gtfs_trips").fetchall() == [(None,)]
+        assert {row[6] for row in stop_times(db)} == {None}
+        assert db.execute("SELECT DISTINCT shape_dist_traveled FROM gtfs_stop_times").fetchall() == [(None,)]
+        assert "no headsign found" not in caplog.text
+        assert "has no shape" not in caplog.text
+        assert db.execute("SELECT shape_id FROM gtfs_trips").fetchall() == [(None,)]
+
+
 def test_trip_stop_time_overrides_pattern_dwell():
     with temporary_database() as db:
         create_tables(db)
@@ -300,17 +318,18 @@ def test_headsign_override_with_unknown_placeholder_or_column_fails():
             transform(db, settings)
 
 
-def test_missing_headsign_and_shape_warn(caplog):
+def test_missing_shape_warns_and_headsign_falls_back_to_last_stop_name(caplog):
     with temporary_database() as db:
         create_tables(db)
         add_line(db, shape=False)
+        db.execute("INSERT INTO gtfs_stops (stop_id, stop_name) VALUES ('SD', 'Last Stop')")
 
         with caplog.at_level(logging.WARNING):
             transform(db)
 
         assert "trip.din row 1: trip 'trip:1:L:V:1:T1:D1' has no shape" in caplog.text
-        assert "trip.din row 1: no headsign found for trip 'trip:1:L:V:1:T1:D1' or its stop times" in caplog.text
-        assert db.execute("SELECT shape_id FROM gtfs_trips").fetchall() == [(None,)]
+        assert "no headsign found" not in caplog.text
+        assert db.execute("SELECT shape_id, trip_headsign FROM gtfs_trips").fetchall() == [(None, "Last Stop")]
 
 
 def test_unmapped_route_fails():
