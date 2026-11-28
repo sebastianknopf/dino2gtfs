@@ -31,7 +31,7 @@ ROUTE_KEY = ("VERSION", "LINE_NR", "STR_LINE_VAR", "LINE_DIR_NR")
 LINK_ORIGIN = ("ORIG_STOP_NR", "ORIG_STOP_AREA_NR", "STOPPING_POINT_NR")
 LINK_DESTINATION = ("DEST_STOP_NR", "DEST_STOP_AREA_NR", "DEST_STOPPING_POINT_NR")
 # Douglas-Peucker tolerance in meters for shapes; deviations below it are not visible on a map
-SIMPLIFICATION_TOLERANCE = 2.0
+SIMPLIFICATION_TOLERANCE = 1.0
 # DINO columns of a stopping point as shown in messages
 STOPPING_POINT_KEY = "(VERSION, STOP_NR, STOP_AREA_NR, STOPPING_POINT_NR)"
 
