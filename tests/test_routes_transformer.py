@@ -482,6 +482,24 @@ def test_global_ids_of_replaced_line_records_are_checked(db, caplog):
     assert "'G'" in warnings[0] and "line.din row 1" in warnings[0] and "line.din row 2" in warnings[0]
 
 
+def test_inspection_reports_each_missing_global_id(db, caplog):
+    create_lines(db, [
+        ("1", "42", "a", "1", "A", "First", "10", ""),
+        ("1", "43", "b", "1", "A", "Second", "10", ""),
+        ("1", "44", "c", "1", "A", "Third", "10", ""),
+    ])
+    settings = {
+        **SETTINGS,
+        "ids": {"routes": {"mode": "global"}},
+    }
+    from dino2gtfs.inspectors.global_id import GlobalIdInspector
+    inspector = GlobalIdInspector()
+    result = inspector.inspect(db, settings)
+    assert len(result.errors) == 3
+    assert all(f"line.din row {row}" in result.errors[row - 1].message
+               for row in range(1, 4))
+
+
 @pytest.mark.parametrize("global_id", [None, "", "   "])
 def test_blank_global_ids_do_not_collide_in_template_mode(db, caplog, global_id):
     create_lines(db, [

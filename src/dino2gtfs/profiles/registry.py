@@ -1,9 +1,9 @@
 """Explicit registry of supported profiles."""
-from dino2gtfs.application.interfaces import Profile
+from dino2gtfs.profiles.intf_profile import Profile
 from dino2gtfs.domain.errors import ConfigurationError
-from dino2gtfs.profiles.dino212_default.profile import Dino212DefaultProfile
+from dino2gtfs.profiles.dino212_default.profile import Dino212Profile
 
-_PROFILES: dict[str, Profile] = {"dino212_default": Dino212DefaultProfile()}
+_PROFILES: dict[str, Profile] = {"dino212_default": Dino212Profile()}
 
 def get_profile(name: str) -> Profile:
     try:

@@ -8,6 +8,14 @@ Converter for DINO schedule data to GTFS static.
 dino2gtfs convert --profile dino212_default --config config/default.yaml --input input/dino.zip --output output/gtfs.zip [--database output/database.db3]
 ```
 
+Inspect imported DINO data and profile validation findings without creating GTFS output:
+
+```bash
+dino2gtfs inspect --profile dino212_default --config config/default.yaml --input input/dino.zip [--database output/database.db3] [--level warning|error]
+```
+
+`--level warning` reports warnings and errors. `--level error` reports only errors. INFO messages about import and inspection progress are always retained.
+
 The profile and YAML configuration are mandatory. See a sample configuration in [config/default.yaml](config/default.yaml).
 For more information, see the [user manual](docs/manual/index.md).
 

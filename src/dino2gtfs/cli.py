@@ -10,6 +10,8 @@ from dino2gtfs.infrastructure.importer import DinoImporter
 from dino2gtfs.infrastructure.logsetup import configure_logging
 from dino2gtfs.infrastructure.sqlite import open_database
 from dino2gtfs.profiles.registry import get_profile, list_profiles
+from dino2gtfs.application.convert import convert_archive
+from dino2gtfs.application.inspect import inspect_archive
 
 LOGGER = logging.getLogger(__name__)
 
@@ -30,6 +32,15 @@ def build_parser() -> argparse.ArgumentParser:
     convert.add_argument("--input", type=Path, required=True)
     convert.add_argument("--output", type=Path, required=True)
     convert.add_argument("--database", type=Path, help="keep the SQLite database at this path (replaces an existing file)")
+
+    inspect = commands.add_parser("inspect", help="inspect DINO data without converting or exporting")
+    inspect.add_argument("--profile", required=True)
+    inspect.add_argument("--config", type=Path, required=True)
+    inspect.add_argument("--input", type=Path, required=True)
+    inspect.add_argument("--database", type=Path, help="keep the SQLite database at this path (replaces an existing file)")
+    inspect.add_argument("--level", choices=("warning", "error"), default="warning",
+                         help="minimum severity to report (default: warning)")
+    inspect.add_argument("--verbose", action="store_true", default=argparse.SUPPRESS)
     
     return parser
 
@@ -47,34 +58,58 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         profile = get_profile(args.profile)
         settings = load_config(args.config)
-        
-        if _same_path(args.input, args.output):
-            raise ConfigurationError("Input and output paths must differ")
-        if _same_path(args.config, args.output):
-            raise ConfigurationError("Config and output paths must differ")
 
-        if args.database is not None:
-            for other in (args.input, args.output, args.config):
-                if _same_path(args.database, other):
-                    raise ConfigurationError("Database path must differ from input, output and config paths")
-        
-        LOGGER.info("starting conversion with profile %s", args.profile)
-        LOGGER.debug("input: %s, output: %s", args.input, args.output)
+        if args.command == "inspect":
+            if args.database is not None:
+                for other in (args.input, args.config):
+                    if _same_path(args.database, other):
+                        raise ConfigurationError("Database path must differ from input and config paths")
+        else:
+            if _same_path(args.input, args.output):
+                raise ConfigurationError("Input and output paths must differ")
+            if _same_path(args.config, args.output):
+                raise ConfigurationError("Config and output paths must differ")
+            if args.database is not None:
+                for other in (args.input, args.output, args.config):
+                    if _same_path(args.database, other):
+                        raise ConfigurationError("Database path must differ from input, output and config paths")
+
+        LOGGER.debug("input: %s", args.input)
         LOGGER.debug("config: %s", settings)
 
         with open_database(args.database) as database:
             # run DINO data importer
             DinoImporter().import_archive(args.input, database, settings)
 
-            # apply profile conversion
-            profile.converter.convert(database, args.output, settings)
+            # run either inspection or conversion
+            if args.command == "inspect":
+                LOGGER.info("starting inspection with profile %s", args.profile)
+                
+                result = inspect_archive(profile, settings, database, args.level)
 
-            # run GTFS export
-            GtfsExporter().export_archive(database, args.output, settings)
+                if args.level == "warning":
+                    for finding in result.warnings:
+                        LOGGER.warning(finding.message)
+                
+                for finding in result.errors:
+                    LOGGER.error(finding.message)
 
-        LOGGER.info("completed conversion")
-        
-        return 0
+                LOGGER.info("completed inspection: %d warning(s), %d error(s)",
+                            len(result.warnings), len(result.errors))
+                
+                return 1 if result.errors else 0
+
+            elif args.command == "convert":
+                LOGGER.info("starting conversion with profile %s", args.profile)
+                LOGGER.debug("output: %s", args.output)
+                
+                convert_archive(profile, settings, database, args.output)
+                
+                GtfsExporter().export_archive(database, args.output, settings)
+                
+                LOGGER.info("completed conversion")
+                
+                return 0
     except (ConfigurationError, InputError, CollisionError, ConverterError) as exc:
         logging.error("%s", exc)
         if isinstance(exc, ConfigurationError):
