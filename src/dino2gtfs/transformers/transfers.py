@@ -34,8 +34,8 @@ INTERCHANGE_KEY = (
     "VERSION", "CONNECTION_NR", "FEEDER_LINE_NR", "FEEDER_DIR_NR", "FEEDER_STOP_NR", "FETCHER_LINE_NR",
     "FETCHER_DIR_NR", "FETCHER_STOP_NR", "SECURED_INTERCHANGE",
 )
-# GTFS transfer types; every connection is an in-seat transfer, whatever its CONNECTION_TYPE, and every secured
-# interchange is a timed transfer
+# GTFS transfer types; every connection is an in-seat transfer, whatever its CONNECTION_TYPE, every secured
+# interchange is timed and every unsecured interchange is recommended
 RECOMMENDED, TIMED, MINIMUM_TIME, IN_SEAT = 0, 1, 2, 4
 # Longest wait between the arrival of a feeding trip and the departure of an in-seat continuation
 DEFAULT_WAITING_MINUTES = 10
@@ -182,8 +182,7 @@ class TransfersTransformer(TransformerBase):
         if footpaths:
             rows.extend(self._convert_footpaths(database))
 
-        # Step 5: resolve the connections to in-seat transfers between trips and the interchanges to timed
-        # transfers between trips
+        # Step 5: resolve the connections and interchanges to transfers between trips
         days = _ServiceDays(database)
         if connections:
             rows.extend(self._convert_connections(database, days))
@@ -201,10 +200,17 @@ class TransfersTransformer(TransformerBase):
         self.insert_with_configuration(database, "transfers", GTFS_FIELDS, unique.values(), defaults, overrides)
 
         by_type = Counter(row["transfer_type"] for row in unique.values())
+        interchanges = sum(
+            row["from_trip_id"] is not None and row["transfer_type"] in (RECOMMENDED, TIMED)
+            for row in unique.values()
+        )
+        
         LOGGER.info(
             "transformed DINO footpaths, connections and interchanges into %d GTFS transfers: "
             "%d interchanges, %d stop transfers and %d in-seat transfers",
-            len(unique), by_type[TIMED], by_type[RECOMMENDED] + by_type[MINIMUM_TIME], by_type[IN_SEAT],
+            len(unique), interchanges,
+            sum(row["from_trip_id"] is None for row in unique.values()),
+            by_type[IN_SEAT],
         )
 
     # -- source reading ------------------------------------------------------------------------
@@ -404,8 +410,9 @@ class TransfersTransformer(TransformerBase):
         records: list[tuple[str, Row, str, str, str, str]] = []
         for rowid, row in _rows(database, "interchange_definition"):
             context = f"interchange_definition.din row {rowid}"
-            if _optional(row, "SECURED_INTERCHANGE") != "1":
-                LOGGER.debug("%s: interchange is not secured; skipped", context)
+            secured = _optional(row, "SECURED_INTERCHANGE")
+            if secured not in ("0", "1"):
+                LOGGER.debug("%s: interchange security is unknown; skipped", context)
                 continue
 
             version = _required(row, "VERSION", context)
@@ -462,9 +469,12 @@ class TransfersTransformer(TransformerBase):
                 self._boarding_stops(fetcher), window, window, maximum, False,
             )
             for _, _, from_trip, to_trip in pairs:
-                transfers.setdefault((feeder, fetcher, from_trip, to_trip), self._row(
-                    feeder, fetcher, from_trip, to_trip, TIMED, None
-                ))
+                key = (feeder, fetcher, from_trip, to_trip)
+                transfer_type = TIMED if _optional(row, "SECURED_INTERCHANGE") == "1" else RECOMMENDED
+                if key not in transfers or transfer_type == TIMED:
+                    transfers[key] = self._row(
+                        feeder, fetcher, from_trip, to_trip, transfer_type, None
+                    )
 
             total = found.setdefault(context, [0, 0, 0, 0])
             for index, value in enumerate((*counts, len(feeder_trips), len(fetcher_trips))):

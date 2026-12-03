@@ -362,14 +362,25 @@ def test_final_log_states_the_number_of_transfers_by_type(caplog):
         assert "into 1 GTFS transfers: 1 interchanges, 0 stop transfers and 0 in-seat transfers" in caplog.text
 
 
-def test_interchange_that_is_not_secured_is_skipped():
+def test_interchange_that_is_not_secured_is_a_recommended_transfer():
     with temporary_database() as db:
         interchange_trips(db)
         add_interchange(db, secured="0")
 
         transform(db)
 
-        assert transfers(db) == []
+        assert transfers(db) == [("station:A", "station:B", "T1", "T2", 0, None)]
+
+
+def test_secured_interchange_takes_precedence_over_the_same_unsecured_interchange():
+    with temporary_database() as db:
+        interchange_trips(db)
+        add_interchange(db, number="1", secured="0")
+        add_interchange(db, number="2", secured="1")
+
+        transform(db)
+
+        assert transfers(db) == [("station:A", "station:B", "T1", "T2", 1, None)]
 
 
 def test_option_is_the_fallback_for_the_maximum_duration_of_an_interchange():
