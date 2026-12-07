@@ -15,14 +15,14 @@ def din_members(archive: ZipFile) -> Iterator[ZipInfo]:
             continue
         
         if path.is_absolute() or ".." in path.parts or chr(92) in name:
-            raise InputError(f"Unsafe ZIP entry: {name}")
+            raise InputError(f"unsafe ZIP entry: {name}")
         
         if len(path.parts) != 1:
             raise InputError(f"DINO file must be at ZIP root: {name}")
         
         canonical = name.lower()
         if canonical in seen:
-            raise InputError(f"Duplicate ZIP entry: {name}")
+            raise InputError(f"duplicate ZIP entry: {name}")
         
         seen.add(canonical)
         if canonical.endswith(".din"):

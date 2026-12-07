@@ -4,6 +4,7 @@ import sqlite3
 from collections.abc import Mapping
 from typing import Any
 
+from dino2gtfs.domain.diagnostics import MISSING_SOURCE
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
 from dino2gtfs.transformers.base_transformer import TransformerBase, required_source_value as _required
 
@@ -66,7 +67,7 @@ class AgencyTransformer(TransformerBase):
         column_names = [row[1].upper() for row in database.execute('PRAGMA table_info("dino_operator")')]
         columns = set(column_names)
         if not columns:
-            raise InputError("Missing DINO source file operator.din")
+            raise InputError(MISSING_SOURCE.format(table="operator"))
 
         if "OP_CODE" not in columns or ("agency_name" not in configured_agency and not columns.intersection(NAME_COLUMNS)):
             raise InputError("operator.din requires OP_CODE and at least one public name column")
@@ -108,13 +109,13 @@ class AgencyTransformer(TransformerBase):
         for identifier, _, rowid in operators.values():
             if identifier in existing_ids:
                 raise CollisionError(
-                    f"Identity collision in gtfs_agency: {identifier!r} "
+                    f"operator.din row {rowid}: identity collision in gtfs_agency: {identifier!r} "
                     f"(existing agency and operator.din row {rowid})"
                 )
 
             if identifier in identifiers:
                 raise CollisionError(
-                    f"Identity collision in gtfs_agency: {identifier!r} "
+                    f"operator.din row {rowid}: identity collision in gtfs_agency: {identifier!r} "
                     f"(operator.din rows {identifiers[identifier]} and {rowid})"
                 )
             identifiers[identifier] = rowid

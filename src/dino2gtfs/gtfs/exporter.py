@@ -79,10 +79,10 @@ class GtfsExporter:
             if not has_values:
                 columns.remove(conditional_column)
             elif table == "gtfs_routes":
-                LOGGER.warning("Exporting routes.network_id together with networks files violates GTFS file conditions")
+                LOGGER.warning("exporting routes.network_id together with networks files violates GTFS file conditions")
 
         if not columns or any(any(char in name for char in "\t\r\n") for name in columns):
-            raise ExportError(f"Invalid GTFS column names in {table}")
+            raise ExportError(f"invalid GTFS column names in {table}")
 
         selected = ", ".join('"' + name.replace('"', '""') + '"' for name in columns)
         query = f'SELECT {selected} FROM "{table}"'
@@ -110,9 +110,9 @@ class GtfsExporter:
                 for row in cursor:
                     for value in row:
                         if isinstance(value, bytes):
-                            raise ExportError(f"Binary value in {table} cannot be exported as GTFS text")
+                            raise ExportError(f"binary value in {table} cannot be exported as GTFS text")
                         if isinstance(value, str) and any(char in value for char in "\t\r\n"):
-                            raise ExportError(f"Invalid tab or newline in {table}")
+                            raise ExportError(f"invalid tab or newline in {table}")
 
                     writer.writerow(row)
 
@@ -140,7 +140,7 @@ class GtfsExporter:
                             ensure_ascii=False, allow_nan=False, separators=(",", ":"),
                         )
                     except (TypeError, ValueError) as exc:
-                        raise ExportError(f"Invalid GeoJSON location {location_id!r}: {exc}") from exc
+                        raise ExportError(f"invalid GeoJSON location {location_id!r}: {exc}") from exc
                     if not first:
                         stream.write(",")
 
@@ -166,11 +166,11 @@ class GtfsExporter:
             )]
 
             if not tables:
-                raise ExportError("Database contains no GTFS tables")
+                raise ExportError("database contains no GTFS tables")
 
             for table in tables:
                 if not self.TABLE_NAME.fullmatch(table):
-                    raise ExportError(f"Invalid GTFS table name: {table}")
+                    raise ExportError(f"invalid GTFS table name: {table}")
 
             selected_tables = [table for table in tables if table[5:] not in disabled_tables]
             if any(database.execute(f'SELECT 1 FROM "{table}" LIMIT 1').fetchone() is None for table in selected_tables):
@@ -194,7 +194,7 @@ class GtfsExporter:
 
             os.replace(temporary_path, destination)
         except (OSError, sqlite3.Error, UnicodeError) as exc:
-            raise ExportError(f"Unable to export GTFS archive {destination}: {exc}") from exc
+            raise ExportError(f"unable to export GTFS archive {destination}: {exc}") from exc
         finally:
             if temporary_path is not None and temporary_path.exists():
                 temporary_path.unlink()

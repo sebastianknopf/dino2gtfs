@@ -1,4 +1,5 @@
 """Checks required global identifiers."""
+from dino2gtfs.domain.diagnostics import GLOBAL_ID_COLUMN_REQUIRED, MISSING_SOURCE, required_field
 from dino2gtfs.inspectors.base_inspector import InspectorBase
 from dino2gtfs.inspectors.intf_inspector import InspectionFinding, InspectionResult
 
@@ -29,32 +30,28 @@ class GlobalIdInspector(InspectorBase):
             for table in tables:
                 columns = self.table_columns(table)
                 if not columns:
-                    errors.append(self.error(f"Missing DINO source file {table}.din"))
+                    errors.append(self.error(MISSING_SOURCE.format(table=table)))
                     continue
                 if "GLOBAL_ID" not in columns:
-                    errors.append(self.error(f"{table}.din: GLOBAL_ID is required in global ID mode"))
+                    errors.append(self.error(GLOBAL_ID_COLUMN_REQUIRED.format(table=table)))
                     continue
 
                 for rowid, row in self.table_rows(table):
                     value = row.get("GLOBAL_ID")
                     if not isinstance(value, str) or not value.strip():
-                        errors.append(self.error(
-                            f"{table}.din row {rowid}: GLOBAL_ID is required"
-                        ))
+                        errors.append(self.error(required_field(f"{table}.din row {rowid}", "GLOBAL_ID", row)))
 
         trips = ids.get("trips")
         if isinstance(trips, dict) and trips.get("mode") == "global":
             columns = self.table_columns("trip")
             if not columns:
-                errors.append(self.error("Missing DINO source file trip.din"))
+                errors.append(self.error(MISSING_SOURCE.format(table="trip")))
             elif "GLOBAL_ID" not in columns:
-                errors.append(self.error("trip.din: GLOBAL_ID is required in global ID mode"))
+                errors.append(self.error(GLOBAL_ID_COLUMN_REQUIRED.format(table="trip")))
             else:
                 for rowid, row in self.table_rows("trip"):
                     value = row.get("GLOBAL_ID")
                     if not isinstance(value, str) or not value.strip():
-                        errors.append(self.error(
-                            f"trip.din row {rowid}: GLOBAL_ID is required"
-                        ))
+                        errors.append(self.error(required_field(f"trip.din row {rowid}", "GLOBAL_ID", row)))
 
         return self.result(warnings, errors)

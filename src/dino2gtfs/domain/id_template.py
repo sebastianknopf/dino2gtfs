@@ -33,14 +33,14 @@ class IdTemplate:
         try:
             parts = list(Formatter().parse(template))
         except ValueError as exc:
-            raise ConfigurationError(f"Invalid {self._config_key}.template: {exc}") from exc
+            raise ConfigurationError(f"invalid {self._config_key}.template: {exc}") from exc
 
         self._parts: list[tuple[str, str | None]] = []
         for literal, field, format_spec, conversion in parts:
             if field is not None:
                 source, separator, name = field.partition(".")
                 if source not in self._sources or not separator or not name or format_spec or conversion is not None:
-                    raise ConfigurationError(f"Invalid placeholder in {self._config_key}.template: {field!r}")
+                    raise ConfigurationError(f"invalid placeholder in {self._config_key}.template: {field!r}")
             
             self._parts.append((literal, field))
 

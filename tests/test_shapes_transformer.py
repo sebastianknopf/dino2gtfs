@@ -149,8 +149,7 @@ def test_missing_geometry_falls_back_to_stops_with_warning(caplog):
 
         assert [point[:2] for point in shape(db, "shape:1:L:V:1")] == [(50.0, 8.0), (50.0, 8.2)]
         assert (
-            "no link geometry between stopping points (VERSION, STOP_NR, STOP_AREA_NR, STOPPING_POINT_NR) "
-            "= (1, A, 1, 1) and (1, B, 1, 1)"
+            "no link geometry between stopping points 'A' (1, A, 1, 1) and 'B' (1, B, 1, 1)"
         ) in caplog.text
 
 
@@ -200,9 +199,21 @@ def test_missing_link_falls_back_to_stops_with_warning(caplog):
 
         assert [point[:2] for point in shape(db, "shape:1:L:V:1")] == [(50.0, 8.0), (50.0, 8.2)]
         assert (
-            "no link in link.din between stopping points (VERSION, STOP_NR, STOP_AREA_NR, STOPPING_POINT_NR) "
-            "= (1, A, 1, 1) and (1, B, 1, 1); using a straight line"
+            "no link in link.din between stopping points 'A' (1, A, 1, 1) and 'B' (1, B, 1, 1); using a straight line"
         ) in caplog.text
+
+
+def test_missing_link_warning_includes_source_station_names(caplog):
+    with temporary_database() as db:
+        create_tables(db)
+        db.execute("CREATE TABLE dino_stop (VERSION TEXT, STOP_NR TEXT, STOP_NAME TEXT)")
+        db.executemany("INSERT INTO dino_stop VALUES ('1', ?, ?)", [("A", "Town"), ("B", "Harbor")])
+        add_stop(db, "1", "A", 50.0, 8.0)
+        add_stop(db, "1", "B", 50.0, 8.2)
+        add_route(db, "1", "L", ["A", "B"], links=False)
+        with caplog.at_level(logging.WARNING):
+            transform(db)
+        assert "'Town' (1, A, 1, 1) and 'Harbor' (1, B, 1, 1)" in caplog.text
 
 
 def test_versions_with_different_stop_numbers_are_deduplicated_by_final_stops():

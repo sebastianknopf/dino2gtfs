@@ -8,6 +8,7 @@ from typing import Any
 
 from dino2gtfs.domain.douglas_peucker_algorithm import douglas_peucker
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
+from dino2gtfs.domain.diagnostics import MISSING_LINK_COORDINATES, MISSING_SHAPE_LINK, source_name
 from dino2gtfs.domain.haversine_function import EARTH_RADIUS, haversine
 from dino2gtfs.transformers.base_transformer import (
     Row,
@@ -171,12 +172,12 @@ class ShapesTransformer(TransformerBase):
             identifier = self.render_id(template, {"route": row}, context)
             if identifier in existing_ids:
                 raise CollisionError(
-                    f"Identity collision in gtfs_shapes: {identifier!r} (existing shape and {context})"
+                    f"{context}: identity collision in gtfs_shapes: {identifier!r} (existing shape and {context})"
                 )
 
             if identifier in contexts:
                 raise CollisionError(
-                    f"Identity collision in gtfs_shapes: {identifier!r} ({contexts[identifier]} and {context})"
+                    f"{context}: identity collision in gtfs_shapes: {identifier!r} ({contexts[identifier]} and {context})"
                 )
 
             contexts[identifier] = context
@@ -230,6 +231,7 @@ class ShapesTransformer(TransformerBase):
         """Read the stop areas of each stopping point and the WGS84 positions of stops and stop areas."""
         self._areas: dict[tuple[str, str, str], list[str]] = {}
         self._positions: dict[tuple[str, ...], Point] = {}
+        self._stop_names: dict[tuple[str, str], str] = {}
         point_key = ("VERSION", "STOP_NR", "STOP_AREA_NR", "STOPPING_POINT_NR")
         if _columns(database, "stop_point", point_key, optional=True):
             for rowid, row in _rows(database, "stop_point"):
@@ -247,6 +249,11 @@ class ShapesTransformer(TransformerBase):
 
             for rowid, row in _rows(database, table):
                 context = f"{table}.din row {rowid}"
+                if table == "stop":
+                    version = _optional(row, "VERSION")
+                    stop = _optional(row, "STOP_NR")
+                    if version is not None and stop is not None:
+                        self._stop_names[(version, stop)] = source_name(row, "STOP_NAME", "STOP_NR")
                 xy = _coordinates(row, x, y, context)
                 if xy is not None:
                     version = _required(row, "VERSION", context)
@@ -278,7 +285,7 @@ class ShapesTransformer(TransformerBase):
             position = _integer(_required(row, "LINK_CONSEC_PT_NR", context), "LINK_CONSEC_PT_NR", context)
             xy = _coordinates(row, "LINK_PT_X", "LINK_PT_Y", context)
             if xy is None:
-                raise InputError(f"{context}: LINK_PT_X and LINK_PT_Y are required")
+                raise InputError(MISSING_LINK_COORDINATES.format(context=context))
 
             lat, lon = self._to_wgs84(link[0], xy, context)
             assert lat is not None and lon is not None
@@ -344,11 +351,15 @@ class ShapesTransformer(TransformerBase):
             link = self._links.get((version, origin, destination))
             vertices = self._geometries.get((version, link)) if link is not None else None
             if not vertices:
-                LOGGER.warning(
-                    "%s: no link %s between stopping points %s = %s and %s; using a straight line",
-                    context, "geometry" if link is not None else "in link.din", STOPPING_POINT_KEY,
-                    _label(version, origin), _label(version, destination),
-                )
+                LOGGER.warning("%s", MISSING_SHAPE_LINK.format(
+                    context=context, link_type="geometry" if link is not None else "in link.din",
+                    origin=f"{self._stop_names.get((version, origin[0]), origin[0])!r} {_label(version, origin)}",
+                    destination=(
+                        f"{self._stop_names.get((version, destination[0]), destination[0])!r} "
+                        f"{_label(version, destination)}"
+                    ),
+                    resolution="using a straight line",
+                ))
                 vertices = [self._position(version, origin, context), self._position(version, destination, context)]
 
             path.extend(point for point in vertices if not path or point != path[-1])

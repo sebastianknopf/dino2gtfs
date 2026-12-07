@@ -27,4 +27,30 @@ def test_reports_duplicate_trip_global_ids() -> None:
             database, {"ids": {"trips": {"mode": "global"}}}
         )
     assert len(result.errors) == 1
-    assert "GLOBAL_ID 'G1' is repeated" in result.errors[0].message
+    assert "trip.din row 2: global_id 'G1' is repeated" in result.errors[0].message
+
+
+def test_station_platform_conflict_uses_station_name_for_blank_platform_name() -> None:
+    with sqlite3.connect(":memory:") as database:
+        database.execute("CREATE TABLE dino_stop (VERSION TEXT, STOP_NR TEXT, STOP_NAME TEXT, GLOBAL_ID TEXT)")
+        database.execute("INSERT INTO dino_stop VALUES ('1', '10', 'Central', 'S1')")
+        database.execute(
+            "CREATE TABLE dino_stop_point "
+            "(VERSION TEXT, STOP_NR TEXT, STOPPING_POINT_SHORTNAME TEXT, GLOBAL_ID TEXT)"
+        )
+        database.execute("INSERT INTO dino_stop_point VALUES ('1', '10', '  ', 'S1')")
+        result = UniqueIdInspector().inspect(database, {"ids": {"stops": {"mode": "global"}}})
+    assert len(result.errors) == 1
+    assert "station (stop.din row 1 'Central') and a platform (stop_point.din row 1 'Central')" in result.errors[0].message
+
+
+def test_conflicting_routes_report_both_names_and_context() -> None:
+    with sqlite3.connect(":memory:") as database:
+        database.execute("CREATE TABLE dino_line (BRANCH_NR TEXT, LINE_NR TEXT, LINE_NAME TEXT, GLOBAL_ID TEXT)")
+        database.executemany("INSERT INTO dino_line VALUES (?, ?, ?, ?)", [
+            ("1", "1", "Blue", "G"), ("1", "2", "Red", "G"),
+        ])
+        result = UniqueIdInspector().inspect(database, {"ids": {"routes": {"mode": "global"}}})
+    assert len(result.errors) == 1
+    assert "line.din row 2: global_id 'G'" in result.errors[0].message
+    assert "'Blue'" in result.errors[0].message and "'Red'" in result.errors[0].message

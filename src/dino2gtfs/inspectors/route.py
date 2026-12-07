@@ -2,6 +2,7 @@
 from collections.abc import Mapping
 from typing import Any
 
+from dino2gtfs.domain.diagnostics import MISSING_SOURCE, ROUTE_NAME_REQUIRED, missing_route_agency, source_name
 from dino2gtfs.inspectors.base_inspector import InspectorBase
 from dino2gtfs.inspectors.intf_inspector import InspectionFinding, InspectionResult
 
@@ -16,7 +17,7 @@ class RouteInspector(InspectorBase):
         errors: list[InspectionFinding] = []
         columns = self.table_columns("line")
         if not columns:
-            errors.append(self.error("Missing DINO source file line.din"))
+            errors.append(self.error(MISSING_SOURCE.format(table="line")))
             return self.result(warnings, errors)
 
         defaults = self.settings.get("defaults")
@@ -31,14 +32,10 @@ class RouteInspector(InspectorBase):
             context = f"line.din row {rowid}"
             op_code = row.get("OP_CODE")
             if not isinstance(op_code, str) or not op_code.strip():
-                warnings.append(self.warning(
-                    f"{context}: OP_CODE is missing; route will have no agency assignment"
-                ))
+                warnings.append(self.warning(missing_route_agency(context, source_name(row, "LINE_NAME", "LINE_NR"))))
 
             line_name = row.get("LINE_NAME")
             if (not isinstance(line_name, str) or not line_name.strip()) and not has_default_name:
-                errors.append(self.error(
-                    f"{context}: LINE_NAME is required; configure defaults.routes.route_short_name"
-                ))
+                errors.append(self.error(ROUTE_NAME_REQUIRED.format(context=context, name=source_name(row, "LINE_NR"))))
 
         return self.result(warnings, errors)

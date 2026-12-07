@@ -3,6 +3,7 @@ import sqlite3
 from collections.abc import Iterator, Mapping
 from typing import Any
 
+from dino2gtfs.domain.diagnostics import source_name
 from dino2gtfs.inspectors.intf_inspector import (
     InspectionFinding,
     InspectionResult,
@@ -44,6 +45,16 @@ class InspectorBase:
         names = [column[0].upper() for column in cursor.description[1:]]
         for rowid, *values in cursor:
             yield rowid, dict(zip(names, values))
+
+    def station_names(self) -> tuple[dict[tuple[object, object], str], dict[object, str]]:
+        names: dict[tuple[object, object], str] = {}
+        names_by_number: dict[object, str] = {}
+        for _, row in self.table_rows("stop"):
+            number = row.get("STOP_NR")
+            name = source_name(row, "STOP_NAME", "STOP_NR")
+            names[(row.get("VERSION"), number)] = name
+            names_by_number.setdefault(number, name)
+        return names, names_by_number
 
     def warning(self, message: str) -> InspectionFinding:
         return InspectionFinding("WARNING", self.component, message)

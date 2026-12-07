@@ -164,7 +164,7 @@ def test_invalid_geojson_does_not_replace_output(tmp_path):
     destination.write_bytes(b"existing")
     with temporary_database() as db:
         db.execute("INSERT INTO gtfs_locations VALUES ('bad', 'Feature', '{}', 'not json')")
-        with pytest.raises(ExportError, match="Invalid GeoJSON location"):
+        with pytest.raises(ExportError, match="invalid GeoJSON location"):
             GtfsExporter().export_archive(db, destination, {})
     assert destination.read_bytes() == b"existing"
     assert {path.name for path in tmp_path.iterdir()} == {"feed.zip"}
@@ -176,6 +176,6 @@ def test_no_tables_and_unsafe_names_are_rejected(tmp_path):
         with pytest.raises(ExportError, match="no GTFS tables"):
             GtfsExporter().export_archive(db, destination, {})
         db.execute('CREATE TABLE "gtfs_../escape" (x TEXT)')
-        with pytest.raises(ExportError, match="Invalid GTFS table name"):
+        with pytest.raises(ExportError, match="invalid GTFS table name"):
             GtfsExporter().export_archive(db, destination, {})
     assert not destination.exists()

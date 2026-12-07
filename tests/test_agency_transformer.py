@@ -122,7 +122,7 @@ def test_rejects_invalid_agency_configuration(settings):
 
 
 @pytest.mark.parametrize("columns, rows, message", [
-    (None, [], "Missing DINO source file"),
+    (None, [], "missing DINO source file"),
     ("OP_CODE TEXT", [], "requires OP_CODE"),
     ("OP_CODE TEXT, OP_LONG_NAME TEXT", [], "contains no operators"),
     ("OP_CODE TEXT, OP_LONG_NAME TEXT", [("", "Name")], "OP_CODE is required"),

@@ -4,6 +4,7 @@ import pytest
 
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError
 from dino2gtfs.infrastructure.sqlite import temporary_database
+from dino2gtfs.inspectors.notice import NoticeInspector
 from dino2gtfs.transformers.notices import NoticesTransformer
 
 SETTINGS = {
@@ -128,6 +129,18 @@ def test_notice_without_text_is_skipped_with_a_warning(caplog):
 
         assert notices(db) == [("notice:57::B", "Text")]
         assert "notice.din row 1" in caplog.text
+
+
+def test_notice_warnings_match_inspection(caplog: pytest.LogCaptureFixture) -> None:
+    with temporary_database() as db:
+        create_notices(db, ("57", None, "A", ""), ("57", "12", "B", "x" * 251))
+        findings = NoticeInspector().inspect(db, {}).warnings
+        with caplog.at_level(logging.WARNING):
+            transform(db)
+
+        assert [finding.message for finding in findings] == [
+            record.getMessage() for record in caplog.records if record.name == "dino2gtfs.transformers.notices"
+        ]
 
 
 def test_existing_notice_id_collides():

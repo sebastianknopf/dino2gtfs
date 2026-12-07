@@ -119,12 +119,12 @@ class CalendarTransformer(TransformerBase):
             identifier = self.render_id(template, {"day_attribute": row}, context, {"restriction": key[2] or ""})
             if identifier in existing_ids:
                 raise CollisionError(
-                    f"Identity collision in gtfs_calendar: {identifier!r} (existing service and {context})"
+                    f"{context}: identity collision in gtfs_calendar: {identifier!r} (existing service and {context})"
                 )
 
             if identifier in identifiers:
                 raise CollisionError(
-                    f"Identity collision in gtfs_calendar: {identifier!r} ({identifiers[identifier]} and {context})"
+                    f"{context}: identity collision in gtfs_calendar: {identifier!r} ({identifiers[identifier]} and {context})"
                 )
 
             identifiers[identifier] = context

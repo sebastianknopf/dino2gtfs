@@ -21,7 +21,7 @@ def read_din_with_headers(
     def rows() -> Iterator[dict[str, str]]:
         for line_number, row in enumerate(reader, start=2):
             if None in row:
-                raise InputError(f"Too many fields in DINO row {line_number}")
+                raise InputError(f"too many fields in DINO row {line_number}")
 
             yield {key: value or "" for key, value in row.items()}
 

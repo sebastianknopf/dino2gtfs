@@ -5,6 +5,7 @@ from collections import defaultdict
 from collections.abc import Mapping
 from typing import Any
 
+from dino2gtfs.domain.diagnostics import NOTICE_MISSING_TEXT, NOTICE_TEXT_MAX_LENGTH, NOTICE_TRUNCATED
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
 from dino2gtfs.transformers.base_transformer import (
     TransformerBase,
@@ -23,7 +24,7 @@ NOTICE_FIELDS = ("notice_id", "display_text")
 ASSIGNMENT_FIELDS = ("notice_id", "table_name", "record_id")
 SEGMENT_FIELDS = ("trip_segment_id", "trip_id", "from_stop_sequence", "to_stop_sequence")
 # Longest display text allowed by GTFS
-MAXIMUM_TEXT_LENGTH = 250
+MAXIMUM_TEXT_LENGTH = NOTICE_TEXT_MAX_LENGTH
 # DINO columns identifying a route and a trip
 ROUTE_KEY = ("VERSION", "LINE_NR", "STR_LINE_VAR", "LINE_DIR_NR")
 TRIP_KEY = (*ROUTE_KEY, "TRIP_ID")
@@ -171,14 +172,13 @@ class NoticesTransformer(TransformerBase):
             key = (_required(row, "VERSION", context), _optional(row, "LINE_NR"), _required(row, "NOTICE", context))
             text = _optional(row, "NOTICE_TEXT")
             if text is None:
-                LOGGER.warning("%s: notice %r has no text; skipped", context, key)
+                LOGGER.warning("%s", NOTICE_MISSING_TEXT.format(context=context, key=key))
                 continue
 
             if len(text) > MAXIMUM_TEXT_LENGTH:
-                LOGGER.warning(
-                    "%s: text of notice %r has %d characters; truncated to %d",
-                    context, key, len(text), MAXIMUM_TEXT_LENGTH,
-                )
+                LOGGER.warning("%s", NOTICE_TRUNCATED.format(
+                    context=context, key=key, length=len(text), maximum=MAXIMUM_TEXT_LENGTH
+                ))
                 text = text[:MAXIMUM_TEXT_LENGTH]
 
             if key in notices:
@@ -192,12 +192,12 @@ class NoticesTransformer(TransformerBase):
             identifier = self.render_id(template, {"notice": row}, context)
             if identifier in existing_ids:
                 raise CollisionError(
-                    f"Identity collision in gtfs_notices: {identifier!r} (existing notice and {context})"
+                    f"{context}: identity collision in gtfs_notices: {identifier!r} (existing notice and {context})"
                 )
 
             if identifier in identifiers:
                 raise CollisionError(
-                    f"Identity collision in gtfs_notices: {identifier!r} ({identifiers[identifier]} and {context})"
+                    f"{context}: identity collision in gtfs_notices: {identifier!r} ({identifiers[identifier]} and {context})"
                 )
 
             identifiers[identifier] = context
@@ -304,12 +304,12 @@ class NoticesTransformer(TransformerBase):
             identifier = self.render_id(self._segment_template, {"trip_segment": row}, context)
             if identifier in existing_ids:
                 raise CollisionError(
-                    f"Identity collision in gtfs_trip_segments: {identifier!r} (existing segment and {context})"
+                    f"{context}: identity collision in gtfs_trip_segments: {identifier!r} (existing segment and {context})"
                 )
 
             if identifier in identifiers:
                 raise CollisionError(
-                    f"Identity collision in gtfs_trip_segments: {identifier!r} ({identifiers[identifier]} and {context})"
+                    f"{context}: identity collision in gtfs_trip_segments: {identifier!r} ({identifiers[identifier]} and {context})"
                 )
 
             identifiers[identifier] = context

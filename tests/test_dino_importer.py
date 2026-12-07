@@ -52,7 +52,7 @@ def test_imports_more_than_one_batch_and_missing_fields(tmp_path):
     ("", "no header"),
     ("ID;ID\n", "duplicate header"),
     ("ID;id\n", "duplicate SQLite column"),
-    ("ID;NAME\n1;2;3\n", "Too many fields"),
+    ("ID;NAME\n1;2;3\n", "too many fields"),
     ("ID;\x00\n", "NUL"),
 ])
 def test_invalid_file_rolls_back_import(tmp_path, contents, message):

@@ -5,6 +5,8 @@ import pytest
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
 from dino2gtfs.infrastructure.sqlite import temporary_database
 from dino2gtfs.domain.haversine_function import haversine
+from dino2gtfs.inspectors.trip import TripInspector
+from dino2gtfs.inspectors.unique_id import UniqueIdInspector
 from dino2gtfs.transformers.trips import TripsTransformer
 
 
@@ -248,6 +250,37 @@ def test_trip_id_and_headsign_are_free_of_whitespace_and_control_characters():
             assert {row[0] for row in db.execute("SELECT trip_id FROM gtfs_stop_times")} == {expected}
 
 
+def test_normalized_global_id_collision_matches_inspection() -> None:
+    settings = {"ids": {"trips": {"mode": "global"}}}
+    with temporary_database() as db:
+        create_tables(db)
+        add_line(db)
+        db.execute("UPDATE dino_trip SET GLOBAL_ID = ' A B '")
+        db.execute(
+            "INSERT INTO dino_trip SELECT VERSION, LINE_NR, STR_LINE_VAR, LINE_DIR_NR, 'T2', "
+            "TRAIN_NR, TIMING_GROUP_NR, DEPARTURE_TIME, DAY_ATTRIBUTE_NR, RESTRICTION, 'A_B', BIKE_ALLOWED "
+            "FROM dino_trip"
+        )
+        findings = UniqueIdInspector().inspect(db, settings).errors
+        with pytest.raises(CollisionError) as error:
+            transform(db, settings)
+
+        assert len(findings) == 1
+        assert findings[0].message == str(error.value)
+        assert "'A_B'" in findings[0].message
+
+
+def test_missing_direction_message_matches_inspection() -> None:
+    with temporary_database() as db:
+        create_tables(db)
+        add_line(db)
+        db.execute("UPDATE dino_trip SET LINE_DIR_NR = ''")
+        findings = TripInspector().inspect(db, SETTINGS).errors
+        with pytest.raises(InputError) as error:
+            transform(db)
+        assert [finding.message for finding in findings] == [str(error.value)]
+
+
 def test_stop_headsign_is_free_of_whitespace_and_control_characters():
     with temporary_database() as db:
         create_tables(db)
@@ -433,7 +466,7 @@ def test_duplicate_trip_id_fails():
         db.execute("INSERT INTO dino_trip VALUES ('1', 'L', 'V', '1', 'T2', '4712', 'G', '3600', 'D1', NULL, NULL, NULL)")
         settings = {"ids": {"trips": {"mode": "template", "template": "trip:{trip.VERSION}"}}}
 
-        with pytest.raises(CollisionError, match="Identity collision in gtfs_trips: 'trip:1'"):
+        with pytest.raises(CollisionError, match="identity collision in gtfs_trips: 'trip:1'"):
             transform(db, settings)
 
 

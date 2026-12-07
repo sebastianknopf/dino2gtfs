@@ -1,9 +1,12 @@
 import logging
+import sqlite3
 
 import pytest
 
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
 from dino2gtfs.infrastructure.sqlite import temporary_database
+from dino2gtfs.inspectors.global_id import GlobalIdInspector
+from dino2gtfs.inspectors.route import RouteInspector
 from dino2gtfs.transformers.agency import AgencyTransformer
 from dino2gtfs.transformers.routes import RoutesTransformer
 
@@ -260,7 +263,7 @@ def test_transport_description_requires_lookup_columns_when_present(db):
     db.execute("DROP TABLE dino_means_of_transport_desc")
     db.execute("CREATE TABLE dino_means_of_transport_desc (VERSION TEXT, MOT_NR TEXT)")
     create_lines(db, [])
-    with pytest.raises(InputError, match="means_of_transport_desc.din is missing required columns: TMOT_NR"):
+    with pytest.raises(InputError, match="means_of_transport_desc.din: missing required columns: TMOT_NR"):
         transform(db)
 
 
@@ -326,6 +329,35 @@ def test_missing_mode_or_global_id_never_uses_an_implicit_fallback(db, change, m
     assert db.execute("SELECT * FROM map_line_2_routes").fetchall() == []
 
 
+def test_missing_global_id_message_matches_inspection(db: sqlite3.Connection) -> None:
+    create_lines(db, [("1", "42", "a", "1", "A", "42", "unknown", "")])
+    settings = {**SETTINGS, "ids": {"routes": {"mode": "global"}}}
+    findings = GlobalIdInspector().inspect(db, settings).errors
+    with pytest.raises(InputError) as error:
+        transform(db, settings)
+    assert [finding.message for finding in findings] == [str(error.value)]
+    assert "(route '42')" in str(error.value)
+
+
+def test_missing_route_name_message_matches_inspection(db: sqlite3.Connection) -> None:
+    create_lines(db, [("1", "42", "a", "1", "A", "", "unknown", "G")])
+    findings = RouteInspector().inspect(db, SETTINGS).errors
+    with pytest.raises(InputError) as error:
+        transform(db)
+    assert [finding.message for finding in findings] == [str(error.value)]
+    assert "(route '42')" in str(error.value)
+
+
+def test_missing_agency_message_matches_inspection(db: sqlite3.Connection, caplog: pytest.LogCaptureFixture) -> None:
+    create_lines(db, [("1", "42", "a", "1", "", "42", "unknown", "G")])
+    findings = RouteInspector().inspect(db, SETTINGS).warnings
+    with caplog.at_level(logging.WARNING):
+        transform(db)
+    assert [finding.message for finding in findings] == [
+        record.getMessage() for record in caplog.records if "OP_CODE" in record.getMessage()
+    ]
+
+
 @pytest.mark.parametrize("version,code,message", [
     ("3", "A", "no agency mapping"), ("1", "X", "no agency mapping"),
 ])
@@ -353,7 +385,7 @@ def test_missing_operator_warns_and_leaves_agency_unassigned(db, caplog, code, m
     transform(db, settings)
     assert db.execute("SELECT route_id, agency_id FROM gtfs_routes").fetchall() == [(identifier, None)]
     assert db.execute("SELECT * FROM map_line_2_routes").fetchall() == [("1", "42", "a", "1", identifier)]
-    assert "line.din row 1: OP_CODE is missing" in caplog.text
+    assert "line.din row 1: OP_CODE for route '42' is missing" in caplog.text
     assert "without an agency assignment" in caplog.text
 
 
@@ -465,6 +497,7 @@ def test_global_id_collision_between_different_merged_lines(db, caplog, line, br
     assert len(warnings) == 1
     assert "gtfs_routes" in warnings[0] and "'G'" in warnings[0]
     assert "line.din row 2" in warnings[0] and "line.din row 3" in warnings[0]
+    assert "'Other'" in warnings[0] and "'Last'" in warnings[0]
     assert "line.din row 1" not in warnings[0]
     assert db.execute("SELECT count(*) FROM gtfs_routes").fetchone() == (2,)
 
@@ -541,7 +574,7 @@ def test_missing_branch_column_is_only_required_in_template_mode(db, mode):
     db.execute("INSERT INTO dino_line VALUES ('1', '42', 'a', '1', 'A', 'Name', '10', 'G')")
     settings = {**SETTINGS, "ids": {"routes": {"mode": mode, "template": "{line.LINE_NR}"}}}
     if mode == "template":
-        with pytest.raises(InputError, match=r"line\.din is missing required columns: BRANCH_NR"):
+        with pytest.raises(InputError, match=r"line\.din: missing required columns: BRANCH_NR"):
             transform(db, settings)
     else:
         transform(db, settings)
@@ -569,7 +602,7 @@ def test_existing_route_id_is_a_collision(db):
 @pytest.mark.parametrize("value", [None, "", "   "])
 def test_missing_public_name_fails_with_dino_attribute(db, value):
     create_lines(db, [("1", "42", "a", "1", "A", value, "", "")])
-    with pytest.raises(InputError, match=r"^line\.din row 1: LINE_NAME is required; configure defaults\.routes\.route_short_name$"):
+    with pytest.raises(InputError, match=r"^line\.din row 1: LINE_NAME is required; configure defaults\.routes\.route_short_name \(route '42'\)$"):
         transform(db)
     assert db.execute("SELECT * FROM gtfs_routes").fetchall() == []
     assert db.execute("SELECT * FROM map_line_2_routes").fetchall() == []
@@ -621,7 +654,7 @@ def test_last_route_with_missing_name_fails_without_reusing_an_older_name(db):
         ("2", "42", "a", "1", "A", "Old name", "", ""),
         ("1", "42", "b", "2", "A", "", "", ""),
     ])
-    with pytest.raises(InputError, match=r"^line\.din row 2: LINE_NAME is required; configure defaults\.routes\.route_short_name$"):
+    with pytest.raises(InputError, match=r"^line\.din row 2: LINE_NAME is required; configure defaults\.routes\.route_short_name \(route '42'\)$"):
         transform(db)
     assert db.execute("SELECT * FROM gtfs_routes").fetchall() == []
     assert db.execute("SELECT * FROM map_line_2_routes").fetchall() == []
@@ -669,13 +702,13 @@ def test_replaced_route_ids_do_not_cause_false_collisions(db):
     ({"mapping": {"mode_of_transport": {"10": -1}}}, "GTFS route_type integer"),
     ({"mapping": {"mode_of_transport": {"10": 2**63}}}, "SQLite integer range"),
     ({"mapping": {"mode_of_transport": {True: 3}}}, "keys must be non-empty"),
-    ({"mapping": {"mode_of_transport": {10: 3, "10": 2}}}, "Duplicate TMOT_NR"),
+    ({"mapping": {"mode_of_transport": {10: 3, "10": 2}}}, "duplicate TMOT_NR"),
     ({"defaults": {"routes": {"route_type": None}}}, "defaults.routes.route_type"),
     ({"defaults": {"routes": {"route_type": True}}}, "GTFS route_type integer"),
     ({"defaults": {"routes": {"route_type": "3"}}}, "GTFS route_type integer"),
     ({"defaults": {"routes": {"route_type": 3.5}}}, "GTFS route_type integer"),
     ({"defaults": {"routes": {"route_long_name": 5}}}, "route_long_name"),
-    ({"defaults": {"routes": {"ROUTE_TYPE": 3}}}, "Unknown GTFS field"),
+    ({"defaults": {"routes": {"ROUTE_TYPE": 3}}}, "unknown GTFS field"),
     ({"ids": {}}, "ids.routes"),
     ({"ids": {"routes": {"mode": "other"}}}, "ids.routes.mode"),
 ])
@@ -695,7 +728,7 @@ def test_validates_template_fields_even_without_lines(db):
 def test_requires_line_source_and_composite_key(db):
     transformer = RoutesTransformer()
     transformer.initialize(db, SETTINGS)
-    with pytest.raises(InputError, match="Missing DINO source file line.din"):
+    with pytest.raises(InputError, match="line.din: missing DINO source file"):
         transformer.transform(db, SETTINGS)
     create_lines(db, [], ("VERSION", "LINE_NR", "OP_CODE"))
     with pytest.raises(InputError, match="missing required columns.*LINE_DIR_NR.*STR_LINE_VAR"):

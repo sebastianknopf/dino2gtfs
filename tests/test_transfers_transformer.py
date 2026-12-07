@@ -123,6 +123,18 @@ def test_footpath_expands_to_every_platform_pair():
         assert transfers(db) == [("A1", "B1", None, None, 2, 90), ("A2", "B1", None, None, 2, 90)]
 
 
+def test_missing_footpath_stops_warning_includes_station_names(caplog):
+    with temporary_database() as db:
+        create_tables(db)
+        db.execute("CREATE TABLE dino_stop (VERSION TEXT, STOP_NR TEXT, STOP_NAME TEXT)")
+        db.executemany("INSERT INTO dino_stop VALUES ('1', ?, ?)", [("A", "Town"), ("B", "Harbor")])
+        add_footpath(db, "A", "B")
+        with caplog.at_level(logging.WARNING):
+            transform(db)
+        assert "stop_footpath.din row 1" in caplog.text
+        assert "'Town'" in caplog.text and "'Harbor'" in caplog.text
+
+
 def test_footpath_without_known_time_is_recommended_and_blocked_is_skipped():
     with temporary_database() as db:
         create_tables(db)

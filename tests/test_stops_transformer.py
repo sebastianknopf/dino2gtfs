@@ -4,6 +4,7 @@ import pytest
 
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
 from dino2gtfs.infrastructure.sqlite import temporary_database
+from dino2gtfs.inspectors.unique_id import UniqueIdInspector
 from dino2gtfs.transformers.stops import StopsTransformer
 
 
@@ -112,7 +113,8 @@ def test_global_stations_platforms_and_coordinate_fallback(caplog):
             ("Q", "City Station", "Q", 52.2, 13.2, 0, "S", 0),
             ("S", "City Station", "ST", 52.0, 13.0, 1, None, None),
         ]
-        assert "missing coordinates" in caplog.text
+        assert ("stop.din row 3: missing coordinates; using 0,0 for missing values "
+                "(stop 'Missing')") in caplog.text
 
 
 def test_template_mode_generates_distinct_ids_and_parent_reference(caplog):
@@ -504,9 +506,23 @@ def test_global_mode_rejects_cross_version_global_id_reused_between_stop_kinds()
         create_table(db, "stop_point", ["VERSION", "STOP_NR", "STOP_AREA_NR", "STOPPING_POINT_NR", "GLOBAL_ID"], [
             ("2", "1", "1", "1", "same"),
         ])
-        with pytest.raises(InputError, match="same.*station.*boarding"):
+        with pytest.raises(InputError, match="same.*station.*platform"):
             transform(db, GLOBAL)
         assert db.execute("SELECT * FROM gtfs_stops").fetchall() == []
+
+
+def test_station_platform_conflict_message_matches_inspection() -> None:
+    with temporary_database() as db:
+        create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID"], [
+            ("1", "1", "Town", "same"),
+        ])
+        create_table(db, "stop_point", ["VERSION", "STOP_NR", "STOP_AREA_NR", "STOPPING_POINT_NR", "GLOBAL_ID"], [
+            ("2", "1", "1", "1", "same"),
+        ])
+        findings = UniqueIdInspector().inspect(db, GLOBAL).errors
+        with pytest.raises(InputError) as error:
+            transform(db, GLOBAL)
+        assert [finding.message for finding in findings] == [str(error.value)]
 
 
 def test_template_mode_warns_for_global_id_collisions(caplog):

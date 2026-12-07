@@ -26,7 +26,7 @@ class DinoImporter:
 
     def import_archive(self, source: Path, database: sqlite3.Connection, settings: Mapping[str, Any]) -> None:
         if not source.is_file():
-            raise InputError(f"Input archive not found: {source}")
+            raise InputError(f"input archive not found: {source}")
 
         input_settings = settings.get("input", {})
         encoding = input_settings.get("encoding", "cp1252")

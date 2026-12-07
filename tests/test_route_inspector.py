@@ -12,6 +12,6 @@ def test_reports_missing_operator_and_route_name() -> None:
         result = RouteInspector().inspect(database, {})
 
     assert len(result.warnings) == 1
-    assert "OP_CODE is missing" in result.warnings[0].message
+    assert "OP_CODE for route '42' is missing" in result.warnings[0].message
     assert len(result.errors) == 1
     assert "LINE_NAME is required" in result.errors[0].message

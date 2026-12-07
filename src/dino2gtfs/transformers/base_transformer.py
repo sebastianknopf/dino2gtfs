@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from typing import Any
 
+from dino2gtfs.domain.diagnostics import MISSING_COLUMNS, MISSING_SOURCE, required_field
 from dino2gtfs.domain.errors import ConfigurationError, InputError
 from dino2gtfs.domain.id_template import IdTemplate
 from dino2gtfs.transformers.intf_transformer import Transformer
@@ -23,11 +24,11 @@ def source_columns(
         if optional:
             return set()
         
-        raise InputError(f"Missing DINO source file {table}.din")
+        raise InputError(MISSING_SOURCE.format(table=table))
     
     missing = set(required) - columns
     if missing:
-        raise InputError(f"{table}.din is missing required columns: {', '.join(sorted(missing))}")
+        raise InputError(MISSING_COLUMNS.format(table=table, columns=", ".join(sorted(missing))))
     
     return columns
 
@@ -42,7 +43,7 @@ def source_rows(database: sqlite3.Connection, table: str) -> Iterator[tuple[int,
 def required_source_value(row: Mapping[str, object], name: str, context: str) -> str:
     value = row.get(name)
     if not isinstance(value, str) or not value.strip():
-        raise InputError(f"{context}: {name} is required")
+        raise InputError(required_field(context, name, row))
     
     return value
 
@@ -104,15 +105,15 @@ class TransformerBase(Transformer, ABC):
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
             ).fetchone()
             if not exists:
-                raise ConfigurationError(f"Unknown GTFS entity in {section}: {name}")
+                raise ConfigurationError(f"unknown GTFS entity in {section}: {name}")
             
             columns = {row[1] for row in database.execute("SELECT * FROM pragma_table_info(?)", (table,))}
             for field, value in values.items():
                 if not isinstance(field, str) or field not in columns:
-                    raise ConfigurationError(f"Unknown GTFS field in {section}.{name}: {field!r}")
+                    raise ConfigurationError(f"unknown GTFS field in {section}.{name}: {field!r}")
                 
                 if field == "id" or field.endswith("_id") or field == "parent_station":
-                    raise ConfigurationError(f"ID field {section}.{name}.{field} is not allowed; configure ids instead")
+                    raise ConfigurationError(f"id field {section}.{name}.{field} is not allowed; configure ids instead")
                 
                 if value is not None and not isinstance(value, (str, int, float)):
                     raise ConfigurationError(f"{section}.{name}.{field} must be a scalar SQLite value")

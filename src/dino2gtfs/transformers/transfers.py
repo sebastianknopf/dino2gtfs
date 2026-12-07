@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from dino2gtfs.domain.errors import ConfigurationError, InputError
+from dino2gtfs.domain.diagnostics import source_name
 from dino2gtfs.transformers.base_transformer import (
     Row,
     SourceKey,
@@ -217,6 +218,14 @@ class TransfersTransformer(TransformerBase):
 
     def _read_stops(self, database: sqlite3.Connection) -> None:
         """Read the mapped GTFS boarding stops of each stop area and the GTFS station and boarding stops of a stop."""
+        self._stop_names: dict[tuple[str, str], str] = {}
+        columns = {row[1].upper() for row in database.execute("SELECT * FROM pragma_table_info('dino_stop')")}
+        if {"VERSION", "STOP_NR"}.issubset(columns):
+            for _, row in _rows(database, "stop"):
+                version = _optional(row, "VERSION")
+                stop = _optional(row, "STOP_NR")
+                if version is not None and stop is not None:
+                    self._stop_names[(version, stop)] = source_name(row, "STOP_NAME", "STOP_NR")
         self._area_stops: dict[AreaKey, set[str]] = defaultdict(set)
         for version, stop, area, _, identifier in database.execute(
             "SELECT VERSION, STOP_ID, STOP_AREA_ID, STOPPING_POINT_NR, gtfs_id FROM map_stop_point_2_stops"
@@ -318,7 +327,9 @@ class TransfersTransformer(TransformerBase):
             if missing:
                 LOGGER.warning(
                     "%s: no GTFS stops for stop area (VERSION, STOP_NR, STOP_AREA_NR) = %s; footpath skipped",
-                    context, ", ".join(str(area) for area in missing),
+                    context, ", ".join(
+                        f"{area} {self._stop_names.get(area[:2], area[1])!r}" for area in missing
+                    ),
                 )
                 continue
 
@@ -354,7 +365,9 @@ class TransfersTransformer(TransformerBase):
             if missing:
                 LOGGER.warning(
                     "%s: no GTFS stops for stop area (VERSION, STOP_NR, STOP_AREA_NR) = %s; connection skipped",
-                    context, ", ".join(str(area) for area in missing),
+                    context, ", ".join(
+                        f"{area} {self._stop_names.get(area[:2], area[1])!r}" for area in missing
+                    ),
                 )
                 continue
 
@@ -422,7 +435,9 @@ class TransfersTransformer(TransformerBase):
             if missing:
                 LOGGER.warning(
                     "%s: no GTFS station for stop (VERSION, STOP_NR) = %s; interchange skipped",
-                    context, ", ".join(str(stop) for stop in missing),
+                    context, ", ".join(
+                        f"{stop} {self._stop_names.get(stop, stop[1])!r}" for stop in missing
+                    ),
                 )
                 continue
 

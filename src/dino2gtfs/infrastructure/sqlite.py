@@ -16,7 +16,7 @@ def _replace_database(path: Path) -> None:
     for suffix in ("-wal", "-shm", "-journal"):
         sidecar = Path(str(path) + suffix)
         if sidecar.exists() or sidecar.is_symlink():
-            raise ConfigurationError(f"Cannot replace database with an existing SQLite sidecar: {path}{suffix}")
+            raise ConfigurationError(f"cannot replace database with an existing SQLite sidecar: {path}{suffix}")
 
     temporary_path = None
     try:
@@ -25,7 +25,7 @@ def _replace_database(path: Path) -> None:
         
         os.replace(temporary_path, path)
     except OSError as exc:
-        raise ConfigurationError(f"Cannot create database at {path}: {exc}") from exc
+        raise ConfigurationError(f"cannot create database at {path}: {exc}") from exc
     finally:
         if temporary_path is not None and temporary_path.exists():
             temporary_path.unlink()

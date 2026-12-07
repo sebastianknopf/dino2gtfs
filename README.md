@@ -20,6 +20,9 @@ dino2gtfs inspect --profile dino212_default --config config/default.yaml --input
 
 This command is especially useful, if you want to find all errors and mistakes in the data before converting a dataset. `--level warning` reports warnings and errors. `--level error` reports only errors. INFO messages about import and inspection progress are always retained.
 
+Warnings and errors include source file and row context where available. Route, stop, and link diagnostics include source names when available, falling back to identifiers for unnamed records.
+When inspection and conversion report the same issue, they use the same message text. Some inspection findings describe potential issues or fallbacks that conversion can only confirm after merging and applying configuration.
+
 The profile and YAML configuration are mandatory. See a sample configuration in [config/default.yaml](config/default.yaml).
 For more information, see the [user manual](docs/manual/index.md).
 

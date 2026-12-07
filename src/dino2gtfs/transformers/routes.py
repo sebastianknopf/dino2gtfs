@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
+from dino2gtfs.domain.diagnostics import ROUTE_NAME_REQUIRED, missing_route_agency, source_name
 from dino2gtfs.domain.id_template import IdTemplate
 from dino2gtfs.transformers.base_transformer import (
     Row,
@@ -58,7 +59,7 @@ def _mode_mapping(settings: Mapping[str, Any]) -> dict[str, int]:
         
         route_type = _route_type(value, f"mapping.mode_of_transport[{key!r}]")
         if key in result:
-            raise ConfigurationError(f"Duplicate TMOT_NR in mapping.mode_of_transport: {key!r}")
+            raise ConfigurationError(f"duplicate TMOT_NR in mapping.mode_of_transport: {key!r}")
         
         result[key] = route_type
     
@@ -186,7 +187,7 @@ class RoutesTransformer(TransformerBase):
         if not database.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'map_operator_2_agency'"
         ).fetchone():
-            raise InputError("Routes require map_operator_2_agency; run AgencyTransformer first")
+            raise InputError("routes require map_operator_2_agency; run AgencyTransformer first")
 
         mappings: dict[tuple[object, object], set[object]] = {}
         for version, code, identifier in database.execute(
@@ -200,7 +201,7 @@ class RoutesTransformer(TransformerBase):
         """Look up the agency of a line; a missing OP_CODE yields no agency."""
         code = _optional(row, "OP_CODE") or ""
         if not code:
-            LOGGER.warning("%s: OP_CODE is missing; creating route without an agency assignment", context)
+            LOGGER.warning("%s", missing_route_agency(context, source_name(row, "LINE_NAME", "LINE_NR")))
             return None
 
         agency_ids = self._agencies.get((version, code), set())
@@ -247,7 +248,7 @@ class RoutesTransformer(TransformerBase):
         known_agencies = {row[0] for row in database.execute("SELECT agency_id FROM gtfs_agency")}
         routes: dict[SourceKey, Route] = {}
         mappings: dict[SourceKey, tuple[SourceKey, str]] = {}
-        global_ids: dict[str, tuple[SourceKey, str]] = {}
+        global_ids: dict[str, tuple[SourceKey, str, str]] = {}
 
         for rowid, row in _rows(database, "line"):
             context = f"line.din row {rowid}"
@@ -263,9 +264,7 @@ class RoutesTransformer(TransformerBase):
             if name is None:
                 default_name = self._defaults.get("route_short_name")
                 if not isinstance(default_name, str) or not default_name.strip():
-                    raise InputError(
-                        f"{context}: LINE_NAME is required; configure defaults.routes.route_short_name"
-                    )
+                    raise InputError(ROUTE_NAME_REQUIRED.format(context=context, name=source_name(row, "LINE_NR")))
                 virtual["route_short_name"] = default_name
 
             # Determine merge identity and GTFS route ID
@@ -282,10 +281,11 @@ class RoutesTransformer(TransformerBase):
                     previous_global = global_ids.get(global_id)
                     if previous_global is not None and previous_global[0] != identity:
                         LOGGER.warning(
-                            "global ID collision in gtfs_routes: %r (%s and %s)",
-                            global_id, previous_global[1], context,
+                            "%s: global ID collision in gtfs_routes: %r (%s %r and %s %r)",
+                            context, global_id, previous_global[1], previous_global[2],
+                            context, source_name(row, "LINE_NAME", "LINE_NR"),
                         )
-                    global_ids.setdefault(global_id, (identity, context))
+                    global_ids.setdefault(global_id, (identity, context, source_name(row, "LINE_NAME", "LINE_NR")))
 
                 assert self._template is not None
                 identifier = self.render_id(
@@ -301,7 +301,7 @@ class RoutesTransformer(TransformerBase):
             # Register the line; the last line of a merged route wins
             if key in mappings and mappings[key][0] != identity:
                 raise CollisionError(
-                    f"conflicting gtfs_routes source identity: {identifier!r} ({mappings[key][1]} and {context})"
+                    f"{context}: conflicting gtfs_routes source identity: {identifier!r} ({mappings[key][1]} and {context})"
                 )
 
             previous = routes.get(identity)
@@ -323,14 +323,14 @@ class RoutesTransformer(TransformerBase):
         for identifier, values, context, _, _ in routes.values():
             if identifier in existing_ids:
                 raise CollisionError(
-                    f"identity collision in gtfs_routes: {identifier!r} (existing route and {context})"
+                    f"{context}: identity collision in gtfs_routes: {identifier!r} (existing route and {context})"
                 )
 
             if identifier in identifiers:
                 raise CollisionError(
-                    f"identity collision in gtfs_routes: {identifier!r} ({identifiers[identifier]} and {context})"
+                    f"{context}: identity collision in gtfs_routes: {identifier!r} ({identifiers[identifier]} and {context})"
                 )
             identifiers[identifier] = context
 
             if not values["route_short_name"] and not values["route_long_name"]:
-                raise InputError(f"LINE_NAME missing in {context}")
+                raise InputError(f"{context}: LINE_NAME missing")

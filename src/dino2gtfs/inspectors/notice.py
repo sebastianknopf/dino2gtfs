@@ -1,9 +1,7 @@
 """Notice source data checks."""
+from dino2gtfs.domain.diagnostics import NOTICE_MISSING_TEXT, NOTICE_TEXT_MAX_LENGTH, NOTICE_TRUNCATED
 from dino2gtfs.inspectors.base_inspector import InspectorBase
 from dino2gtfs.inspectors.intf_inspector import InspectionFinding, InspectionResult
-
-
-MAXIMUM_TEXT_LENGTH = 250
 
 
 class NoticeInspector(InspectorBase):
@@ -20,17 +18,15 @@ class NoticeInspector(InspectorBase):
 
         for rowid, row in self.table_rows("notice"):
             context = f"notice.din row {rowid}"
-            notice = row.get("NOTICE")
+            line = row.get("LINE_NR")
+            key = (row.get("VERSION"), line if isinstance(line, str) and line.strip() else None, row.get("NOTICE"))
             text = row.get("NOTICE_TEXT")
             if not isinstance(text, str) or not text.strip():
-                warnings.append(self.warning(
-                    f"{context}: notice {notice!r} has no text; skipped"
-                ))
+                warnings.append(self.warning(NOTICE_MISSING_TEXT.format(context=context, key=key)))
                 continue
-            if len(text) > MAXIMUM_TEXT_LENGTH:
-                warnings.append(self.warning(
-                    f"{context}: text of notice {notice!r} has {len(text)} characters; "
-                    f"truncated to {MAXIMUM_TEXT_LENGTH}"
-                ))
+            if len(text) > NOTICE_TEXT_MAX_LENGTH:
+                warnings.append(self.warning(NOTICE_TRUNCATED.format(
+                    context=context, key=key, length=len(text), maximum=NOTICE_TEXT_MAX_LENGTH
+                )))
 
         return self.result(warnings, errors)

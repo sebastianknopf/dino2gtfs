@@ -7,9 +7,11 @@ import sqlite3
 from collections.abc import Mapping
 from typing import Any
 
+from dino2gtfs.domain.diagnostics import INVALID_TRIP_DIRECTION, REPEATED_TRIP_GLOBAL_ID
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
 from dino2gtfs.domain.id_template import IdTemplate
 from dino2gtfs.domain.haversine_function import EARTH_RADIUS, haversine
+from dino2gtfs.domain.identity import UNSAFE_CHARACTERS, normalize_trip_id
 from dino2gtfs.transformers.base_transformer import (
     Row,
     SourceKey,
@@ -44,9 +46,6 @@ HEADSIGN_COLUMN = "VDT_TEXT_FRONT1"
 # Placeholders allowed in the configured trip_headsign, e.g. {vehicle_destination_text.VDT_TEXT_INTERIOR1}
 PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 DESTINATION_FIELD = re.compile(r"vehicle_destination_text\.([A-Za-z0-9_]+)")
-# Whitespace and control characters, which GTFS values must not contain (tabs and newlines break the export)
-UNSAFE_CHARACTERS = re.compile(r"[\s\x00-\x1f\x7f]+")
-
 # A route stop: LINE_CONSEC_NR, STOP_NR, STOPPING_POINT_NR and STOPPING_POINT_TYPE.
 RouteStop = tuple[int, str, str, int]
 # A coordinate: latitude and longitude.
@@ -188,11 +187,15 @@ class TripsTransformer(TransformerBase):
             key = _source_key(row, TRIP_KEY, context)
             identifier = self._identifier(row, context)
             if identifier in existing_ids:
-                raise CollisionError(f"Identity collision in gtfs_trips: {identifier!r} (existing trip and {context})")
+                raise CollisionError(f"{context}: identity collision in gtfs_trips: {identifier!r} (existing trip and {context})")
 
             if identifier in contexts:
+                if self._mode == "global":
+                    raise CollisionError(REPEATED_TRIP_GLOBAL_ID.format(
+                        context=context, global_id=identifier, previous=contexts[identifier]
+                    ))
                 raise CollisionError(
-                    f"Identity collision in gtfs_trips: {identifier!r} ({contexts[identifier]} and {context})"
+                    f"{context}: identity collision in gtfs_trips: {identifier!r} ({contexts[identifier]} and {context})"
                 )
 
             contexts[identifier] = context
@@ -272,7 +275,7 @@ class TripsTransformer(TransformerBase):
             assert self._template is not None
             identifier = self.render_id(self._template, {"trip": row}, context)
 
-        normalized = UNSAFE_CHARACTERS.sub("_", identifier.strip())
+        normalized = normalize_trip_id(identifier)
         if not normalized:
             raise InputError(f"{context}: trip ID is empty")
 
@@ -449,7 +452,7 @@ class TripsTransformer(TransformerBase):
                 LOGGER.warning("%s: trip %r has no shape", context, identifier)
 
         if direction not in ("1", "2"):
-            raise InputError(f"{context}: invalid LINE_DIR_NR: {direction!r}")
+            raise InputError(INVALID_TRIP_DIRECTION.format(context=context, direction=direction))
 
         # Derive the stop times and the destination texts
         stops = self._route_stops.get(line_key)

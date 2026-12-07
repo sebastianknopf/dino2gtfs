@@ -221,7 +221,7 @@ def test_template_collision_is_fatal():
     with temporary_database() as db:
         create_tables(db)
         add_version(db, "1", (2026, 1, 5), 7, attributes=(("A1", ""), ("A2", "")))
-        with pytest.raises(CollisionError, match="Identity collision in gtfs_calendar: 'service:1'"):
+        with pytest.raises(CollisionError, match="identity collision in gtfs_calendar: 'service:1'"):
             transform(db, settings)
 
 

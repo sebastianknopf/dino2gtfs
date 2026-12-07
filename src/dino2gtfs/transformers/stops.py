@@ -9,6 +9,7 @@ from pyproj import CRS, Transformer as CrsTransformer
 from pyproj.exceptions import CRSError, ProjError
 
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
+from dino2gtfs.domain.diagnostics import MISSING_PARENT_STATION, MISSING_STOP_COORDINATES, global_stop_conflict, source_name
 from dino2gtfs.domain.id_template import IdTemplate
 from dino2gtfs.transformers.base_transformer import (
     Row,
@@ -109,7 +110,7 @@ class StopsTransformer(TransformerBase):
         self._load_coordinate_systems(database, settings)
         self._existing_ids = {row[0] for row in database.execute("SELECT stop_id FROM gtfs_stops")}
         self._results: dict[str, tuple[Row, str]] = {}
-        self._global_kinds: dict[str, tuple[str, str]] = {}
+        self._global_kinds: dict[str, tuple[str, str, str]] = {}
 
         # Step 3: merge and convert stations
         station_groups = self._group_records(database, "stop", STATION_KEY)
@@ -253,18 +254,17 @@ class StopsTransformer(TransformerBase):
         assert self._template is not None
         return self.render_id(self._template, sources, context, {"stop_kind": kind})
 
-    def _claim_global_kind(self, global_id: str, kind: str, context: str) -> None:
+    def _claim_global_kind(self, global_id: str, kind: str, context: str, name: str) -> None:
         """Ensure that a global ID does not represent both a station and a boarding stop."""
         previous = self._global_kinds.get(global_id)
         if previous is not None and previous[0] != kind:
-            raise InputError(
-                f"global ID {global_id!r} cannot represent both a station and a boarding stop "
-                f"({previous[1]} and {context})"
-            )
+            station = (previous[1], previous[2]) if previous[0] == "station" else (context, name)
+            platform = (context, name) if kind == "platform" else (previous[1], previous[2])
+            raise InputError(global_stop_conflict(context, global_id, *station, *platform))
 
-        self._global_kinds[global_id] = (kind, context)
+        self._global_kinds[global_id] = (kind, context, name)
 
-    def _add_stop(self, identifier: str, values: Row, context: str) -> None:
+    def _add_stop(self, identifier: str, values: Row, context: str, name: str) -> None:
         """Apply defaults and overrides, fill missing coordinates and register the stop."""
         values = self.apply_configuration(values, self._defaults, self._overrides)
         missing_coordinates = False
@@ -275,7 +275,9 @@ class StopsTransformer(TransformerBase):
                 missing_coordinates = True
 
         if missing_coordinates:
-            LOGGER.warning("%s: missing coordinates; using 0,0 for missing values", context)
+            LOGGER.warning("%s", MISSING_STOP_COORDINATES.format(
+                context=context, resolution="using 0,0 for missing values", name=name
+            ))
 
         if identifier in self._existing_ids:
             raise CollisionError(f"identity collision in gtfs_stops: {identifier!r} (existing stop and {context})")
@@ -315,7 +317,7 @@ class StopsTransformer(TransformerBase):
             )
             identifier = self._identifier({"stop": row}, context)
             if self._mode == "global":
-                self._claim_global_kind(identifier, "station", context)
+                self._claim_global_kind(identifier, "station", context, source_name(row, "STOP_NAME", "STOP_NR"))
 
             name = self.apply_configuration(
                 {"stop_name": _optional(row, "STOP_NAME")}, self._defaults, self._overrides
@@ -330,7 +332,7 @@ class StopsTransformer(TransformerBase):
             self._add_stop(identifier, {
                 "stop_id": identifier, "stop_name": name, "stop_code": _optional(row, "STOP_SHORTNAME"),
                 "stop_lat": lat, "stop_lon": lon, "location_type": 1, "parent_station": None, "stop_access": None,
-            }, context)
+            }, context, source_name(row, "STOP_NAME", "STOP_NR"))
 
             station = (row, identifier, context, row.get("IS_RESPONSIBLE_STOP") == "1")
             for _, source_key, _ in records:
@@ -383,10 +385,15 @@ class StopsTransformer(TransformerBase):
 
             station = stations.get((key[0], key[1]), station_by_number.get(key[1]))
             if station is None:
-                raise InputError(f"{context}: parent station STOP_NR {key[1]!r} is missing from stop.din")
+                raise InputError(MISSING_PARENT_STATION.format(context=context, stop_number=key[1]))
 
             if self._mode == "global":
-                self._claim_global_kind(identity, "platform", context)
+                self._claim_global_kind(
+                    identity, "platform", context,
+                    source_name(row, "STOPPING_POINT_SHORTNAME")
+                    if _optional(row, "STOPPING_POINT_SHORTNAME") is not None
+                    else source_name(station[0], "STOP_NAME", "STOP_NR"),
+                )
 
             groups.setdefault(identity, []).append((row, key, context, station))
 
@@ -425,7 +432,7 @@ class StopsTransformer(TransformerBase):
                 "stop_id": identifier, "stop_name": self._results[parent_id][0]["stop_name"],
                 "stop_code": _optional(row, "STOPPING_POINT_SHORTNAME"), "stop_lat": lat, "stop_lon": lon,
                 "location_type": 0, "parent_station": parent_id, "stop_access": self._stop_access(row, context),
-            }, context)
+            }, context, source_name(parent, "STOP_NAME", "STOP_NR"))
 
             for _, source_key, _, _ in records:
                 previous = mapped.get(source_key)
@@ -463,7 +470,7 @@ class StopsTransformer(TransformerBase):
         station_groups: dict[str, list[StopRecord]], point_groups: dict[str, list[PointRecord]]
     ) -> None:
         """Warn when one global ID occurs in different merged stations or stops."""
-        seen: dict[str, tuple[tuple[str, str], str]] = {}
+        seen: dict[str, tuple[tuple[str, str], str, str]] = {}
         for kind, groups in (("station", station_groups), ("platform", point_groups)):
             for identity, records in groups.items():
                 for record in records:
@@ -472,9 +479,13 @@ class StopsTransformer(TransformerBase):
                         continue
 
                     previous = seen.get(global_id)
+                    name = source_name(record[0], "STOP_NAME", "STOPPING_POINT_SHORTNAME")
+                    if name == "<unnamed>":
+                        name = source_name(record[0], "STOP_NR")
                     if previous is not None and previous[0] != (kind, identity):
                         LOGGER.warning(
-                            f"global ID collision in gtfs_stops: {global_id!r} ({previous[1]} and {record[2]})"
+                            "%s: global ID collision in gtfs_stops: %r (%s %r and %s %r)",
+                            record[2], global_id, previous[1], previous[2], record[2], name,
                         )
 
-                    seen.setdefault(global_id, ((kind, identity), record[2]))
+                    seen.setdefault(global_id, ((kind, identity), record[2], name))
