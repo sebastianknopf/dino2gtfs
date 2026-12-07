@@ -9,7 +9,7 @@ from pyproj import CRS, Transformer as CrsTransformer
 from pyproj.exceptions import CRSError, ProjError
 
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
-from dino2gtfs.domain.diagnostics import MISSING_PARENT_STATION, MISSING_STOP_COORDINATES, global_stop_conflict, source_name
+from dino2gtfs.domain.diagnostics import MISSING_PARENT_STATION, MISSING_STOP_COORDINATES, global_stop_conflict, required_field, source_name
 from dino2gtfs.domain.id_template import IdTemplate
 from dino2gtfs.transformers.base_transformer import (
     Row,
@@ -381,11 +381,18 @@ class StopsTransformer(TransformerBase):
         for rowid, row in _rows(database, "stop_point"):
             context = f"stop_point.din row {rowid}"
             key = _source_key(row, POINT_KEY, context)
-            identity = _required(row, "GLOBAL_ID", context) if self._mode == "global" else key[1]
-
             station = stations.get((key[0], key[1]), station_by_number.get(key[1]))
             if station is None:
                 raise InputError(MISSING_PARENT_STATION.format(context=context, stop_number=key[1]))
+
+            if self._mode == "global":
+                identity = _optional(row, "GLOBAL_ID")
+                if identity is None:
+                    raise InputError(required_field(
+                        context, "GLOBAL_ID", row, source_name(station[0], "STOP_NAME", "STOP_NR")
+                    ))
+            else:
+                identity = key[1]
 
             if self._mode == "global":
                 self._claim_global_kind(

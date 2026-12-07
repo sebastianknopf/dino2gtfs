@@ -36,8 +36,8 @@ SIMPLIFICATION_TOLERANCE = 1.0
 # DINO columns of a stopping point as shown in messages
 STOPPING_POINT_KEY = "(VERSION, STOP_NR, STOP_AREA_NR, STOPPING_POINT_NR)"
 
-# A route: its first row, row context and the ordered (consecutive number, stop, stopping point) records.
-Route = tuple[Row, str, list[tuple[int, str, str]]]
+# A route: its first row, row context and the ordered (consecutive number, stop, stopping point, row context) records.
+Route = tuple[Row, str, list[tuple[int, str, str, str]]]
 # A shape point: latitude and longitude.
 Point = tuple[float, float]
 # A stopping point inside one version: stop number, stop area number and stopping point number.
@@ -133,14 +133,16 @@ class ShapesTransformer(TransformerBase):
         route_shapes: dict[SourceKey, ShapeKey] = {}
         version_shapes: dict[ShapeKey, tuple[list[Point], str]] = {}
         sequences: dict[ShapeKey, list[PointKey]] = {}
+        shape_contexts: dict[ShapeKey, list[str]] = {}
         for key, (row, context, records) in routes.items():
-            sequence = self._resolve_sequence(key[0], records, context)
+            sequence, point_contexts = self._resolve_sequence(key[0], records)
             digest = hashlib.sha1("|".join(":".join(point) for point in sequence).encode("utf-8")).hexdigest()
             shape_key = (key[0], digest)
             route_shapes[key] = shape_key
             if shape_key not in version_shapes:
                 sequences[shape_key] = sequence
-                version_shapes[shape_key] = (self._build_path(key[0], sequence, context), context)
+                shape_contexts[shape_key] = point_contexts
+                version_shapes[shape_key] = (self._build_path(key[0], sequence, point_contexts), context)
 
         # Step 6: map the version shapes to final stops and deduplicate them; the highest ranked version wins
         finals = self._read_final_stops(database)
@@ -150,7 +152,7 @@ class ShapesTransformer(TransformerBase):
             shape_key = route_shapes[key]
             if shape_key not in final_sequences:
                 final_sequences[shape_key] = self._map_final(
-                    shape_key[0], sequences[shape_key], finals, version_shapes[shape_key][1]
+                    shape_key[0], sequences[shape_key], finals, shape_contexts[shape_key]
                 )
 
             final = final_sequences[shape_key]
@@ -186,8 +188,8 @@ class ShapesTransformer(TransformerBase):
             path = list(_simplify(version_shapes[shape_key][0]))
             # The shape must start and end exactly at the first and last stop of the route
             if len(path) >= 2:
-                path[0] = self._position(key[0], sequences[shape_key][0], context)
-                path[-1] = self._position(key[0], sequences[shape_key][-1], context)
+                path[0] = self._position(key[0], sequences[shape_key][0], shape_contexts[shape_key][0])
+                path[-1] = self._position(key[0], sequences[shape_key][-1], shape_contexts[shape_key][-1])
 
             rows.extend(self._shape_rows(identifier, path))
 
@@ -301,7 +303,9 @@ class ShapesTransformer(TransformerBase):
             context = f"route.din row {rowid}"
             key = _source_key(row, ROUTE_KEY, context)
             consecutive = _integer(_required(row, "LINE_CONSEC_NR", context), "LINE_CONSEC_NR", context)
-            record = (consecutive, _required(row, "STOP_NR", context), _required(row, "STOPPING_POINT_NR", context))
+            record = (
+                consecutive, _required(row, "STOP_NR", context), _required(row, "STOPPING_POINT_NR", context), context
+            )
             routes.setdefault(key, (row, context, []))[2].append(record)
 
         for _, _, records in routes.values():
@@ -322,11 +326,15 @@ class ShapesTransformer(TransformerBase):
     # -- shape building ------------------------------------------------------------------------
 
     def _resolve_sequence(
-        self, version: str, records: list[tuple[int, str, str]], context: str
-    ) -> list[PointKey]:
-        """Resolve the route records to stopping points of the version, collapsing direct repetitions."""
+        self, version: str, records: list[tuple[int, str, str, str]]
+    ) -> tuple[list[PointKey], list[str]]:
+        """Resolve the route records to stopping points of the version, collapsing direct repetitions.
+
+        The second result holds the route.din row context of each resolved stopping point.
+        """
         sequence: list[PointKey] = []
-        for _, stop, point in records:
+        contexts: list[str] = []
+        for _, stop, point, context in records:
             areas = self._areas.get((version, stop, point), [])
             if not areas:
                 raise InputError(
@@ -341,26 +349,25 @@ class ShapesTransformer(TransformerBase):
             key = (stop, areas[0], point)
             if not sequence or sequence[-1] != key:
                 sequence.append(key)
+                contexts.append(context)
 
-        return sequence
+        return sequence, contexts
 
-    def _build_path(self, version: str, sequence: list[PointKey], context: str) -> list[Point]:
+    def _build_path(self, version: str, sequence: list[PointKey], contexts: list[str]) -> list[Point]:
         """Join the link geometries along the stopping points, falling back to the source stop positions."""
         path: list[Point] = []
-        for origin, destination in zip(sequence, sequence[1:]):
+        for index, (origin, destination) in enumerate(zip(sequence, sequence[1:])):
+            context = contexts[index]
             link = self._links.get((version, origin, destination))
             vertices = self._geometries.get((version, link)) if link is not None else None
             if not vertices:
                 LOGGER.warning("%s", MISSING_SHAPE_LINK.format(
                     context=context, link_type="geometry" if link is not None else "in link.din",
-                    origin=f"{self._stop_names.get((version, origin[0]), origin[0])!r} {_label(version, origin)}",
-                    destination=(
-                        f"{self._stop_names.get((version, destination[0]), destination[0])!r} "
-                        f"{_label(version, destination)}"
-                    ),
+                    origin=repr(self._stop_names.get((version, origin[0]), origin[0])),
+                    destination=repr(self._stop_names.get((version, destination[0]), destination[0])),
                     resolution="using a straight line",
                 ))
-                vertices = [self._position(version, origin, context), self._position(version, destination, context)]
+                vertices = [self._position(version, origin, context), self._position(version, destination, contexts[index + 1])]
 
             path.extend(point for point in vertices if not path or point != path[-1])
 
@@ -378,11 +385,11 @@ class ShapesTransformer(TransformerBase):
 
     @staticmethod
     def _map_final(
-        version: str, sequence: list[PointKey], finals: Mapping[tuple[str, str, str, str], str], context: str
+        version: str, sequence: list[PointKey], finals: Mapping[tuple[str, str, str, str], str], contexts: list[str]
     ) -> tuple[str, ...]:
         """Map the stopping points of a version shape to final stop IDs, collapsing repeated final stops."""
         result: list[str] = []
-        for stop, area, point in sequence:
+        for (stop, area, point), context in zip(sequence, contexts):
             identifier = finals.get((version, stop, area, point))
             if identifier is None:
                 raise InputError(

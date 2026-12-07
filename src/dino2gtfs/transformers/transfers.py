@@ -326,9 +326,9 @@ class TransfersTransformer(TransformerBase):
             missing = [area for area in (origin, destination) if not self._area_stops.get(area)]
             if missing:
                 LOGGER.warning(
-                    "%s: no GTFS stops for stop area (VERSION, STOP_NR, STOP_AREA_NR) = %s; footpath skipped",
+                    "%s: no GTFS stops for stop area %s; footpath skipped",
                     context, ", ".join(
-                        f"{area} {self._stop_names.get(area[:2], area[1])!r}" for area in missing
+                        repr(self._stop_names.get(area[:2], area[1])) for area in missing
                     ),
                 )
                 continue
@@ -364,9 +364,9 @@ class TransfersTransformer(TransformerBase):
             missing = [area for area in (origin, destination) if not self._area_stops.get(area)]
             if missing:
                 LOGGER.warning(
-                    "%s: no GTFS stops for stop area (VERSION, STOP_NR, STOP_AREA_NR) = %s; connection skipped",
+                    "%s: no GTFS stops for stop area %s; connection skipped",
                     context, ", ".join(
-                        f"{area} {self._stop_names.get(area[:2], area[1])!r}" for area in missing
+                        repr(self._stop_names.get(area[:2], area[1])) for area in missing
                     ),
                 )
                 continue
@@ -434,9 +434,9 @@ class TransfersTransformer(TransformerBase):
             missing = [stop for stop in (feeder, fetcher) if self._station(*stop) is None]
             if missing:
                 LOGGER.warning(
-                    "%s: no GTFS station for stop (VERSION, STOP_NR) = %s; interchange skipped",
+                    "%s: no GTFS station for stop %s; interchange skipped",
                     context, ", ".join(
-                        f"{stop} {self._stop_names.get(stop, stop[1])!r}" for stop in missing
+                        repr(self._stop_names.get(stop, stop[1])) for stop in missing
                     ),
                 )
                 continue

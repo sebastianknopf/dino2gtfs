@@ -30,8 +30,8 @@ def test_missing_geometry_reports_named_endpoints_even_without_geometry_file() -
     messages = [finding.message for finding in result.warnings]
     assert messages == [
         "link_geometry.din: missing DINO source file; a straight line may be used for links",
-        "link.din row 1: no link geometry between stopping points 'Central' (10) and '20' (20); "
-        "a straight line may be used (LINK_ID 'L1')",
+        "link.din row 1: no link geometry between stopping points 'Central' and '20'; "
+        "a straight line may be used",
     ]
 
 

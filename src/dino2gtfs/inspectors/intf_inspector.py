@@ -20,6 +20,12 @@ class InspectionResult:
 
     warnings: tuple[InspectionFinding, ...]
     errors: tuple[InspectionFinding, ...]
+    # All findings in the order of the checks; defaults to the warnings followed by the errors
+    findings: tuple[InspectionFinding, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.findings:
+            object.__setattr__(self, "findings", self.warnings + self.errors)
 
 
 class Inspector(Protocol):

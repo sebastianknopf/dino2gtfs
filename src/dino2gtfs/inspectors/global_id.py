@@ -1,5 +1,5 @@
 """Checks required global identifiers."""
-from dino2gtfs.domain.diagnostics import GLOBAL_ID_COLUMN_REQUIRED, MISSING_SOURCE, required_field
+from dino2gtfs.domain.diagnostics import MISSING_COLUMNS, MISSING_SOURCE, required_field
 from dino2gtfs.inspectors.base_inspector import InspectorBase
 from dino2gtfs.inspectors.intf_inspector import InspectionFinding, InspectionResult
 
@@ -33,13 +33,18 @@ class GlobalIdInspector(InspectorBase):
                     errors.append(self.error(MISSING_SOURCE.format(table=table)))
                     continue
                 if "GLOBAL_ID" not in columns:
-                    errors.append(self.error(GLOBAL_ID_COLUMN_REQUIRED.format(table=table)))
+                    errors.append(self.error(MISSING_COLUMNS.format(table=table, columns="GLOBAL_ID")))
                     continue
 
+                names, names_by_number = self.station_names() if table == "stop_point" else ({}, {})
                 for rowid, row in self.table_rows(table):
                     value = row.get("GLOBAL_ID")
                     if not isinstance(value, str) or not value.strip():
-                        errors.append(self.error(required_field(f"{table}.din row {rowid}", "GLOBAL_ID", row)))
+                        number = row.get("STOP_NR")
+                        station = names.get((row.get("VERSION"), number), names_by_number.get(number))
+                        errors.append(self.error(
+                            required_field(f"{table}.din row {rowid}", "GLOBAL_ID", row, station)
+                        ))
 
         trips = ids.get("trips")
         if isinstance(trips, dict) and trips.get("mode") == "global":
@@ -47,7 +52,7 @@ class GlobalIdInspector(InspectorBase):
             if not columns:
                 errors.append(self.error(MISSING_SOURCE.format(table="trip")))
             elif "GLOBAL_ID" not in columns:
-                errors.append(self.error(GLOBAL_ID_COLUMN_REQUIRED.format(table="trip")))
+                errors.append(self.error(MISSING_COLUMNS.format(table="trip", columns="GLOBAL_ID")))
             else:
                 for rowid, row in self.table_rows("trip"):
                     value = row.get("GLOBAL_ID")

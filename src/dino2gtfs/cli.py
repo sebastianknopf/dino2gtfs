@@ -85,14 +85,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.command == "inspect":
                 LOGGER.info("starting inspection with profile %s", args.profile)
                 
-                result = inspect_archive(profile, settings, database, args.level)
+                result = inspect_archive(profile, settings, database)
 
-                if args.level == "warning":
-                    for finding in result.warnings:
+                # The level only suppresses the output of warnings; all checks run and are counted
+                for finding in result.findings:
+                    if finding.level == "ERROR":
+                        LOGGER.error(finding.message)
+                    elif args.level == "warning":
                         LOGGER.warning(finding.message)
-                
-                for finding in result.errors:
-                    LOGGER.error(finding.message)
 
                 LOGGER.info("completed inspection: %d warning(s), %d error(s)",
                             len(result.warnings), len(result.errors))

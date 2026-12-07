@@ -1,7 +1,8 @@
 """Notice source data checks."""
-from dino2gtfs.domain.diagnostics import NOTICE_MISSING_TEXT, NOTICE_TEXT_MAX_LENGTH, NOTICE_TRUNCATED
+from dino2gtfs.domain.diagnostics import NOTICE_MISSING_TEXT, NOTICE_TRUNCATED
 from dino2gtfs.inspectors.base_inspector import InspectorBase
 from dino2gtfs.inspectors.intf_inspector import InspectionFinding, InspectionResult
+from dino2gtfs.transformers.notices import MAXIMUM_TEXT_LENGTH
 
 
 class NoticeInspector(InspectorBase):
@@ -24,9 +25,9 @@ class NoticeInspector(InspectorBase):
             if not isinstance(text, str) or not text.strip():
                 warnings.append(self.warning(NOTICE_MISSING_TEXT.format(context=context, key=key)))
                 continue
-            if len(text) > NOTICE_TEXT_MAX_LENGTH:
+            if len(text) > MAXIMUM_TEXT_LENGTH:
                 warnings.append(self.warning(NOTICE_TRUNCATED.format(
-                    context=context, key=key, length=len(text), maximum=NOTICE_TEXT_MAX_LENGTH
+                    context=context, key=key, length=len(text), maximum=MAXIMUM_TEXT_LENGTH
                 )))
 
         return self.result(warnings, errors)

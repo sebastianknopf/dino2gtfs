@@ -41,11 +41,11 @@ class ProfileBase:
             instance.initialize(database, settings)
             instance.transform(database, settings)
 
-    def inspect(self, database: sqlite3.Connection, settings: Mapping[str, Any],
-                level: str = "warning") -> InspectionResult:
+    def inspect(self, database: sqlite3.Connection, settings: Mapping[str, Any]) -> InspectionResult:
         self.inspect_start()
         warnings: list[InspectionFinding] = []
         errors: list[InspectionFinding] = []
+        findings: list[InspectionFinding] = []
 
         for index, inspector_type in enumerate(self.inspectors):
             name = inspector_type.__name__
@@ -55,18 +55,18 @@ class ProfileBase:
                 result = inspector_type().inspect(database, settings)
                 warnings.extend(result.warnings)
                 errors.extend(result.errors)
+                findings.extend(result.findings)
             except ConverterError as exc:
                 database.execute(f'ROLLBACK TO "{savepoint}"')
                 errors.append(InspectionFinding("ERROR", name, str(exc)))
+                findings.append(errors[-1])
             except Exception as exc:
                 database.execute(f'ROLLBACK TO "{savepoint}"')
                 errors.append(InspectionFinding("ERROR", name, f"{type(exc).__name__}: {exc}"))
+                findings.append(errors[-1])
             finally:
                 database.execute(f'RELEASE "{savepoint}"')
 
-        if level == "error":
-            warnings = []
-
         self.inspect_complete(len(warnings), len(errors))
         
-        return InspectionResult(warnings=tuple(warnings), errors=tuple(errors))
+        return InspectionResult(warnings=tuple(warnings), errors=tuple(errors), findings=tuple(findings))

@@ -5,7 +5,7 @@ from collections import defaultdict
 from collections.abc import Mapping
 from typing import Any
 
-from dino2gtfs.domain.diagnostics import NOTICE_MISSING_TEXT, NOTICE_TEXT_MAX_LENGTH, NOTICE_TRUNCATED
+from dino2gtfs.domain.diagnostics import NOTICE_MISSING_TEXT, NOTICE_TRUNCATED
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
 from dino2gtfs.transformers.base_transformer import (
     TransformerBase,
@@ -24,7 +24,7 @@ NOTICE_FIELDS = ("notice_id", "display_text")
 ASSIGNMENT_FIELDS = ("notice_id", "table_name", "record_id")
 SEGMENT_FIELDS = ("trip_segment_id", "trip_id", "from_stop_sequence", "to_stop_sequence")
 # Longest display text allowed by GTFS
-MAXIMUM_TEXT_LENGTH = NOTICE_TEXT_MAX_LENGTH
+MAXIMUM_TEXT_LENGTH = 250
 # DINO columns identifying a route and a trip
 ROUTE_KEY = ("VERSION", "LINE_NR", "STR_LINE_VAR", "LINE_DIR_NR")
 TRIP_KEY = (*ROUTE_KEY, "TRIP_ID")

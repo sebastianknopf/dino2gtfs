@@ -149,7 +149,7 @@ def test_missing_geometry_falls_back_to_stops_with_warning(caplog):
 
         assert [point[:2] for point in shape(db, "shape:1:L:V:1")] == [(50.0, 8.0), (50.0, 8.2)]
         assert (
-            "no link geometry between stopping points 'A' (1, A, 1, 1) and 'B' (1, B, 1, 1)"
+            "no link geometry between stopping points 'A' and 'B'"
         ) in caplog.text
 
 
@@ -199,8 +199,23 @@ def test_missing_link_falls_back_to_stops_with_warning(caplog):
 
         assert [point[:2] for point in shape(db, "shape:1:L:V:1")] == [(50.0, 8.0), (50.0, 8.2)]
         assert (
-            "no link in link.din between stopping points 'A' (1, A, 1, 1) and 'B' (1, B, 1, 1); using a straight line"
+            "no link in link.din between stopping points 'A' and 'B'; using a straight line"
         ) in caplog.text
+
+
+def test_diagnostics_use_the_route_row_of_the_stopping_point(caplog):
+    with temporary_database() as db:
+        create_tables(db)
+        for stop, lon in (("A", 8.0), ("B", 8.2), ("C", 8.4)):
+            add_stop(db, "1", stop, 50.0, lon)
+        add_route(db, "1", "L", ["A", "B", "C"], links=False)
+        db.execute("INSERT INTO dino_link VALUES ('1', 'AB', 'A', '1', '1', 'B', '1', '1')")
+
+        with caplog.at_level(logging.WARNING):
+            transform(db)
+
+        assert "route.din row 1: no link geometry between stopping points 'A' and 'B'" in caplog.text
+        assert "route.din row 2: no link in link.din between stopping points 'B' and 'C'" in caplog.text
 
 
 def test_missing_link_warning_includes_source_station_names(caplog):
@@ -213,7 +228,7 @@ def test_missing_link_warning_includes_source_station_names(caplog):
         add_route(db, "1", "L", ["A", "B"], links=False)
         with caplog.at_level(logging.WARNING):
             transform(db)
-        assert "'Town' (1, A, 1, 1) and 'Harbor' (1, B, 1, 1)" in caplog.text
+        assert "'Town' and 'Harbor'" in caplog.text
 
 
 def test_versions_with_different_stop_numbers_are_deduplicated_by_final_stops():
@@ -241,7 +256,7 @@ def test_unmapped_stopping_point_fails():
         add_stop(db, "1", "B", 50.0, 8.2, mapped=False)
         add_route(db, "1", "L", ["A", "B"])
 
-        with pytest.raises(InputError, match=r"route\.din row 1: stopping point .* = \(1, B, 1, 1\) has no final stop"):
+        with pytest.raises(InputError, match=r"route\.din row 2: stopping point .* = \(1, B, 1, 1\) has no final stop"):
             transform(db)
 
 
@@ -251,7 +266,7 @@ def test_unknown_stopping_point_fails():
         add_stop(db, "1", "A", 50.0, 8.0)
         add_route(db, "1", "L", ["A", "X"])
 
-        with pytest.raises(InputError, match=r"route\.din row 1: stopping point X:1 of VERSION '1' is missing"):
+        with pytest.raises(InputError, match=r"route\.din row 2: stopping point X:1 of VERSION '1' is missing"):
             transform(db)
 
 

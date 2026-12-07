@@ -39,8 +39,10 @@ def test_missing_global_ids_identify_source_objects() -> None:
         ])
         database.execute("CREATE TABLE dino_stop (STOP_NR TEXT, STOP_NAME TEXT, GLOBAL_ID TEXT)")
         database.execute("INSERT INTO dino_stop VALUES ('10', 'Central', '')")
-        database.execute("CREATE TABLE dino_stop_point (STOP_NR TEXT, STOPPING_POINT_SHORTNAME TEXT, GLOBAL_ID TEXT)")
-        database.execute("INSERT INTO dino_stop_point VALUES ('10', 'Bay 1', '')")
+        database.execute("CREATE TABLE dino_stop_point "
+            "(STOP_NR TEXT, STOP_AREA_NR TEXT, STOPPING_POINT_NR TEXT, STOPPING_POINT_SHORTNAME TEXT, GLOBAL_ID TEXT)"
+        )
+        database.execute("INSERT INTO dino_stop_point VALUES ('10', '2', '3', 'Bay 1', '')")
         result = GlobalIdInspector().inspect(
             database, {"ids": {"routes": {"mode": "global"}, "stops": {"mode": "global"}}}
         )
@@ -48,4 +50,7 @@ def test_missing_global_ids_identify_source_objects() -> None:
     assert "line.din row 1: GLOBAL_ID is required (route 'Blue')" in messages
     assert "line.din row 2: GLOBAL_ID is required (route '43')" in messages
     assert "stop.din row 1: GLOBAL_ID is required (station 'Central')" in messages
-    assert "stop_point.din row 1: GLOBAL_ID is required (platform 'Bay 1')" in messages
+    assert (
+        "stop_point.din row 1: GLOBAL_ID is required "
+        "(platform 'Bay 1' of station 'Central', STOP_AREA_NR '2', STOPPING_POINT_NR '3')"
+    ) in messages

@@ -8,10 +8,10 @@ from dino2gtfs.profiles.intf_profile import Profile
 
 
 def inspect_archive(profile: Profile, settings: Mapping[str, Any],
-                    database: sqlite3.Connection, level: str = "warning") -> InspectionResult:
+                    database: sqlite3.Connection) -> InspectionResult:
     """Run the profile's validation components without exporting GTFS."""
     try:
-        return profile.inspect(database, settings, level)
+        return profile.inspect(database, settings)
     except Exception as exc:
         return InspectionResult(warnings=(), errors=(InspectionFinding(
             "ERROR",

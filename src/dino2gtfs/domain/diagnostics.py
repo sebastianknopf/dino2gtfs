@@ -1,33 +1,38 @@
-"""Human-readable labels for source-data diagnostics."""
+"""Human-readable labels for source-data diagnostics.
+
+All message definitions are plain format strings, grouped into warnings and errors.
+"""
 from collections.abc import Mapping
+from typing import Final
 
 
-MISSING_SOURCE = "{table}.din: missing DINO source file"
-MISSING_COLUMNS = "{table}.din: missing required columns: {columns}"
-REQUIRED_FIELD = "{context}: {field} is required"
+# warnings
+MISSING_STOP_COORDINATES: Final[str] = "{context}: missing coordinates; {resolution} (stop {name!r})"
+MISSING_LINK_GEOMETRY: Final[str] = "{context}: LINK_ID {link_id!r} has no intermediate geometry; a straight line may be used"
+MISSING_SHAPE_LINK: Final[str] = "{context}: no link {link_type} between stopping points {origin} and {destination}; {resolution}"
+NOTICE_MISSING_TEXT: Final[str] = "{context}: notice {key!r} has no text; skipped"
+NOTICE_TRUNCATED: Final[str] = "{context}: text of notice {key!r} has {length} characters; truncated to {maximum}"
 
-REQUIRED_GLOBAL_ID = "{context}: GLOBAL_ID is required ({kind} {name!r})"
-GLOBAL_ID_COLUMN_REQUIRED = "{table}.din: GLOBAL_ID is required in global ID mode"
-
-ROUTE_NAME_REQUIRED = "{context}: LINE_NAME is required; configure defaults.routes.route_short_name (route {name!r})"
-MISSING_PARENT_STATION = "{context}: parent station STOP_NR {stop_number!r} is missing from stop.din"
-INVALID_TRIP_DIRECTION = "{context}: invalid LINE_DIR_NR: {direction!r}"
-REPEATED_TRIP_GLOBAL_ID = "{context}: global_id {global_id!r} is repeated ({previous} and {context})"
-CONFLICTING_ROUTE_GLOBAL_ID = (
+# errors
+MISSING_SOURCE: Final[str] = "{table}.din: missing DINO source file"
+MISSING_COLUMNS: Final[str] = "{table}.din: missing required columns: {columns}"
+REQUIRED_FIELD: Final[str] = "{context}: {field} is required"
+REQUIRED_GLOBAL_ID: Final[str] = "{context}: GLOBAL_ID is required ({kind} {name!r})"
+REQUIRED_PLATFORM_GLOBAL_ID: Final[str] = (
+    "{context}: GLOBAL_ID is required (platform {name!r} of station {station!r}, "
+    "STOP_AREA_NR {area!r}, STOPPING_POINT_NR {point!r})"
+)
+ROUTE_NAME_REQUIRED: Final[str] = (
+    "{context}: LINE_NAME is required; configure defaults.routes.route_short_name (route {name!r})"
+)
+MISSING_PARENT_STATION: Final[str] = "{context}: parent station STOP_NR {stop_number!r} is missing from stop.din"
+INVALID_TRIP_DIRECTION: Final[str] = "{context}: invalid LINE_DIR_NR: {direction!r}"
+REPEATED_TRIP_GLOBAL_ID: Final[str] = "{context}: global_id {global_id!r} is repeated ({previous} and {context})"
+CONFLICTING_ROUTE_GLOBAL_ID: Final[str] = (
     "{context}: global_id {global_id!r} has conflicting route identities "
     "({previous_context} {previous_name!r} and {context} {name!r})"
 )
-MISSING_LINK_COORDINATES = "{context}: LINK_PT_X and LINK_PT_Y are required"
-MISSING_STOP_COORDINATES = "{context}: missing coordinates; {resolution} (stop {name!r})"
-MISSING_LINK_GEOMETRY = "{context}: LINK_ID {link_id!r} has no intermediate geometry; a straight line may be used"
-MISSING_LINK_GEOMETRY_FILE = "link_geometry.din: missing DINO source file; a straight line may be used for links"
-MISSING_SHAPE_LINK = (
-    "{context}: no link {link_type} between stopping points {origin} and {destination}; {resolution}"
-)
-NOTICE_MISSING_TEXT = "{context}: notice {key!r} has no text; skipped"
-NOTICE_TRUNCATED = "{context}: text of notice {key!r} has {length} characters; truncated to {maximum}"
-NOTICE_TEXT_MAX_LENGTH = 250
-
+MISSING_LINK_COORDINATES: Final[str] = "{context}: LINK_PT_X and LINK_PT_Y are required"
 
 def source_name(row: Mapping[str, object], *fields: str) -> str:
     """Return the first available name, or an explicit fallback."""
@@ -39,13 +44,19 @@ def source_name(row: Mapping[str, object], *fields: str) -> str:
     return "<unnamed>"
 
 
-def required_field(context: str, field: str, row: Mapping[str, object]) -> str:
-    """Describe missing IDs with the source object's name or identifier."""
+def required_field(context: str, field: str, row: Mapping[str, object], station: str | None = None) -> str:
+    """Describe missing IDs with the source object's name or identifier; station names the parent of a platform."""
     if field == "GLOBAL_ID":
+        if context.startswith("stop_point.din row "):
+            return REQUIRED_PLATFORM_GLOBAL_ID.format(
+                context=context, name=source_name(row, "STOPPING_POINT_SHORTNAME", "STOPPING_POINT_NR"),
+                station=station or source_name(row, "STOP_NR"), area=row.get("STOP_AREA_NR"),
+                point=row.get("STOPPING_POINT_NR"),
+            )
+
         for table, kind, fields in (
             ("line", "route", ("LINE_NAME", "LINE_NR")),
             ("stop", "station", ("STOP_NAME", "STOP_NR")),
-            ("stop_point", "platform", ("STOPPING_POINT_SHORTNAME", "STOP_NR")),
             ("trip", "trip", ("TRIP_ID",)),
         ):
             if context.startswith(f"{table}.din row "):

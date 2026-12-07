@@ -9,6 +9,7 @@ import pytest
 
 from dino2gtfs.cli import main
 from dino2gtfs.domain.errors import InputError
+from dino2gtfs.inspectors.intf_inspector import InspectionFinding, InspectionResult
 from dino2gtfs.profiles.dino212_default.profile import Dino212Profile
 
 def test_inspection_continues_after_inspector_error():
@@ -18,14 +19,13 @@ def test_inspection_continues_after_inspector_error():
 
     class SucceedingInspector:
         def inspect(self, database, settings):
-            from dino2gtfs.inspectors.intf_inspector import InspectionResult
             return InspectionResult(warnings=(), errors=())
 
     profile = Dino212Profile()
     profile.inspectors = (FailingInspector, SucceedingInspector)
     from dino2gtfs.infrastructure.sqlite import temporary_database
     with temporary_database() as database:
-        result = profile.inspect(database, {}, "warning")
+        result = profile.inspect(database, {})
 
     assert [finding.message for finding in result.errors] == ["broken first source"]
 
@@ -42,9 +42,9 @@ def test_inspect_imports_and_runs_profile_inspector(tmp_path, monkeypatch):
 
     rows = []
     inspector = Mock()
-    def inspect(database, settings, level):
+    def inspect(database, settings):
         rows.extend(database.execute("SELECT ID, NAME FROM dino_stop").fetchall())
-        return SimpleNamespace(warnings=(), errors=())
+        return InspectionResult(warnings=(), errors=())
     inspector.inspect.side_effect = inspect
     monkeypatch.setattr("dino2gtfs.cli.get_profile",
                         lambda name: SimpleNamespace(name=name, convert=inspector.convert,
@@ -53,10 +53,9 @@ def test_inspect_imports_and_runs_profile_inspector(tmp_path, monkeypatch):
     assert main(["inspect", "--profile", "another_profile", "--config", str(config),
                  "--input", str(source)]) == 0
     inspector.inspect.assert_called_once()
-    _, settings, level = inspector.inspect.call_args.args
+    _, settings = inspector.inspect.call_args.args
     assert rows == [("1", "Test")]
     assert settings == {"input": {"encoding": "utf-8"}}
-    assert level == "warning"
 
 def test_inspect_returns_error_for_findings_and_persists_database(tmp_path, monkeypatch):
     source = tmp_path / "in.zip"
@@ -66,10 +65,9 @@ def test_inspect_returns_error_for_findings_and_persists_database(tmp_path, monk
     with ZipFile(source, "w") as archive:
         archive.writestr("stop.din", "ID;NAME\n1;Test\n")
 
-    finding = SimpleNamespace(level="ERROR", component="StopTransformer",
-                              message="stop.din row 1: invalid value")
+    finding = InspectionFinding("ERROR", "StopTransformer", "stop.din row 1: invalid value")
     inspector = Mock()
-    inspector.inspect.return_value = SimpleNamespace(warnings=(), errors=(finding,))
+    inspector.inspect.return_value = InspectionResult(warnings=(), errors=(finding,))
     monkeypatch.setattr("dino2gtfs.cli.get_profile",
                         lambda name: SimpleNamespace(name=name, convert=Mock(), inspect=inspector.inspect))
 
@@ -86,10 +84,9 @@ def test_inspect_level_filters_only_findings(tmp_path, monkeypatch, level, warni
     with ZipFile(source, "w") as archive:
         archive.writestr("stop.din", "ID;NAME\n1;Test\n")
 
-    warning = SimpleNamespace(level="WARNING", component="StopTransformer",
-                              message="stop.din row 1: missing optional value")
+    warning = InspectionFinding("WARNING", "StopTransformer", "stop.din row 1: missing optional value")
     inspector = Mock()
-    inspector.inspect.return_value = SimpleNamespace(warnings=(warning,), errors=())
+    inspector.inspect.return_value = InspectionResult(warnings=(warning,), errors=())
     monkeypatch.setattr("dino2gtfs.cli.get_profile",
                         lambda name: SimpleNamespace(name=name, convert=Mock(), inspect=inspector.inspect))
     warning_log = Mock()
@@ -99,6 +96,33 @@ def test_inspect_level_filters_only_findings(tmp_path, monkeypatch, level, warni
     assert main(["inspect", "--profile", "another_profile", "--config", str(config),
                  "--input", str(source), "--level", level]) == 0
     assert warning_log.called is warning_visible
+
+@pytest.mark.parametrize(("level", "expected"), [
+    ("warning", ["warning: w1", "error: e1", "warning: w2", "error: e2"]),
+    ("error", ["error: e1", "error: e2"]),
+])
+def test_inspect_level_keeps_the_order_of_checks(tmp_path, monkeypatch, level, expected):
+    source = tmp_path / "in.zip"
+    config = tmp_path / "config.yaml"
+    config.write_text("input:\n  encoding: utf-8\n")
+    with ZipFile(source, "w") as archive:
+        archive.writestr("stop.din", "ID;NAME\n1;Test\n")
+
+    findings = (
+        InspectionFinding("WARNING", "A", "w1"), InspectionFinding("ERROR", "A", "e1"),
+        InspectionFinding("WARNING", "B", "w2"), InspectionFinding("ERROR", "B", "e2"),
+    )
+    result = InspectionResult(warnings=(findings[0], findings[2]), errors=(findings[1], findings[3]),
+                              findings=findings)
+    monkeypatch.setattr("dino2gtfs.cli.get_profile",
+                        lambda name: SimpleNamespace(name=name, convert=Mock(), inspect=lambda *_: result))
+    output = []
+    monkeypatch.setattr("dino2gtfs.cli.LOGGER.warning", lambda message: output.append(f"warning: {message}"))
+    monkeypatch.setattr("dino2gtfs.cli.LOGGER.error", lambda message: output.append(f"error: {message}"))
+
+    assert main(["inspect", "--profile", "another_profile", "--config", str(config),
+                 "--input", str(source), "--level", level]) == 1
+    assert output == expected
 
 def test_convert_imports_before_calling_profile(tmp_path, monkeypatch):
     source = tmp_path / "in.zip"

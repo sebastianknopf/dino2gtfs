@@ -1,7 +1,7 @@
 """Checks intermediate geometry for DINO links."""
 from dino2gtfs.domain.diagnostics import (
-    MISSING_COLUMNS, MISSING_LINK_COORDINATES, MISSING_LINK_GEOMETRY, MISSING_LINK_GEOMETRY_FILE,
-    MISSING_SHAPE_LINK, REQUIRED_FIELD,
+    MISSING_COLUMNS, MISSING_LINK_COORDINATES, MISSING_LINK_GEOMETRY, 
+    MISSING_SHAPE_LINK, MISSING_SOURCE, REQUIRED_FIELD,
 )
 from dino2gtfs.inspectors.base_inspector import InspectorBase
 from dino2gtfs.inspectors.intf_inspector import InspectionFinding, InspectionResult
@@ -29,7 +29,7 @@ class LinkGeometryInspector(InspectorBase):
 
         geometry_columns = self.table_columns("link_geometry")
         if not geometry_columns:
-            warnings.append(self.warning(MISSING_LINK_GEOMETRY_FILE))
+            warnings.append(self.warning(MISSING_SOURCE.format(table="link_geometry") + "; a straight line may be used for links"))
         else:
             missing_geometry_fields = {
                 "VERSION", "LINK_ID", "LINK_CONSEC_PT_NR", "LINK_PT_X", "LINK_PT_Y",
@@ -93,9 +93,9 @@ class LinkGeometryInspector(InspectorBase):
                         (version, destination), station_names_by_number.get(destination, destination)
                     )
                     warnings.append(self.warning(MISSING_SHAPE_LINK.format(
-                        context=context, link_type="geometry", origin=f"{origin_name!r} ({origin})",
-                        destination=f"{destination_name!r} ({destination})",
-                        resolution=f"a straight line may be used (LINK_ID {link_id!r})",
+                        context=context, link_type="geometry", origin=repr(origin_name),
+                        destination=repr(destination_name),
+                        resolution="a straight line may be used",
                     )))
                 else:
                     warnings.append(self.warning(MISSING_LINK_GEOMETRY.format(context=context, link_id=link_id)))

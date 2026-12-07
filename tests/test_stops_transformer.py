@@ -602,8 +602,13 @@ def test_global_mode_rejects_missing_global_id_without_partial_output(target, gl
                 cols.append("GLOBAL_ID")
                 values.append("")
             create_table(db, "stop_point", cols, [values])
-        with pytest.raises(InputError, match="GLOBAL_ID is required"):
+        with pytest.raises(InputError, match="GLOBAL_ID is required") as raised:
             transform(db, GLOBAL)
+        if target == "platform":
+            assert str(raised.value) == (
+                "stop_point.din row 1: GLOBAL_ID is required "
+                "(platform '1' of station 'Name', STOP_AREA_NR '1', STOPPING_POINT_NR '1')"
+            )
         assert db.execute("SELECT * FROM gtfs_stops").fetchall() == []
         assert db.execute("SELECT * FROM map_stop_2_stops").fetchall() == []
         assert db.execute("SELECT * FROM map_stop_point_2_stops").fetchall() == []
