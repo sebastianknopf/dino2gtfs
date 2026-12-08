@@ -182,7 +182,7 @@ Every row below is expressed as **GTFS field > DINO origin > conversion/constrai
 | `stop_sequence` | route.din LINE_CONSEC_NR | R: stable order, resolve repeated stops |
 | `stop_id` | route.din STOP_NR, STOPPING_POINT_NR + stop_point.din | R: use point when resolved; when STOPPING_POINT_NR=0 and no point record exists, DINO explicitly falls back to stop.din |
 | `arrival_time, departure_time` | trip.din DEPARTURE_TIME; timing_pattern.din TT_REL (seconds from previous stop) and STOPPING_TIME; trip_stop_time.din STOPPING_TIME | R: trip_stop_time overrides dwell time unconditionally for matching trip/sequence; TT_REL=-1 pass-through requires explicit handling; no modulo-24 or DST shift |
-| `pickup_type, drop_off_type` | route.din STOPPING_POINT_TYPE; service_constraint.din SERVICE_INTERDICTION_CODE | R/C: type -1 pass-through OMIT stop_time; 0 normal 0/0; 1 request stop MUST_ARRANGE_WITH_DRIVER = 3/3 (unless explicit boarding/alighting prohibition overrides one side); 2 no boarding 1/0; 3 no alighting 0/1; 5 no passenger service OMIT stop_time; code A alighting-only 1/0, E boarding-only 0/1; type 4 and code I/numeric local-origin-destination bans cannot be represented exactly by local flags; see U19 options below |
+| `pickup_type, drop_off_type` | route.din STOPPING_POINT_TYPE; service_constraint.din SERVICE_INTERDICTION_CODE | R/C: type -1 pass-through OMIT stop_time; 0 normal 0/0; 1 request stop MUST_ARRANGE_WITH_DRIVER = 3/3 (unless explicit boarding/alighting prohibition overrides that side); 2 no boarding 1/0; 3 no alighting 0/1; 5 no passenger service OMIT stop_time; code A prohibits boarding (`pickup_type=1`), E prohibits alighting (`drop_off_type=1`), preserving the other route-derived field (thus A/E yield 1/0 and 0/1 on a normal stop, or 1/3 and 3/1 on a request stop); type 4 and code I/numeric local-origin-destination bans cannot be represented exactly by local flags; see U19 options below |
 | `stop_headsign` | trip_vdt.din LINE_CONSEC_NR, VDT_NR + vehicle_destination_text.din | R: use stop/segment-specific destination overrides; apply from the specified sequence according to source scope |
 | `timepoint` | timing_pattern.din / trip_stop_time.din | C: only explicit timing-point semantics; do not infer from dwell |
 | `shape_dist_traveled` | link_geometry.din + resolved shape | R/C: cumulative projected geodesic distance along shape |
@@ -442,7 +442,7 @@ The inventory below is for **source ingestion and join planning**. Field names a
 | `vehicle_block.din` | `VERSION`, `DAY_TYPE_NR`, `DEPOT_NR`, `BLOCK_NR`, `VEH_TYP_NR`, `DEP_STOP_NR`, `DEP_STOPPING_POINT_NR`, `BEGIN_OF_BLOCK`, `ARR_STOP_NR`, `ARR_STOPPING_POINT_NR`, `END_OF_BLOCK` |
 | `notice.din` |  |
 | `notice_str.din` |  |
-| `service_constraint.din` |  |
+| `service_constraint.din` | `VERSION`, `LINE_NR`, `STR_LINE_VAR`, `LINE_DIR_NR`, `TRIP_ID`, `LINE_CONSEC_NR`, `STOP_NR`, `STOPPING_POINT_NR`, `SERVICE_INTERDICTION_CODE` |
 | `connection.din` | `VERSION`, `ORIG_DAY_ATTRIBUTE_NR`, `ORIG_LINE_NR`, `ORIG_LINE_DIR_NR`, `ORIG_STOP_NR`, `ORIG_STOP_AREA_NR`, `ORIG_TIME_INTERVAL_BEGIN`, `ORIG_TIME_INTERVAL_END`, `DEST_DAY_ATTRIBUTE_NR`, `DEST_LINE_NR`, `DEST_LINE_DIR_NR`, `DEST_STOP_NR`, `DEST_STOP_AREA_NR`, `DEST_TIME_INTERVAL_BEGIN`, `DEST_TIME_INTERVAL_END`, `TRANSFER_TIME`, `TRANSFER_DISTANCE`, `CONNECTION_TYPE` |
 | `interchange_definition.din` |  |
 | `interchange_validity.din` |  |

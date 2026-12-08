@@ -88,6 +88,18 @@ def add_line(db, shape=True, start="86100", restriction=None, bikes=None):
         add_stop_positions(db, {f"S{stop}": (0.0, 0.001 * index) for index, stop in enumerate("ABCD")})
 
 
+def add_service_constraint(db, trip_id, consecutive, stop, point, code):
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS dino_service_constraint "
+        "(VERSION TEXT, LINE_NR TEXT, STR_LINE_VAR TEXT, LINE_DIR_NR TEXT, TRIP_ID TEXT, "
+        "LINE_CONSEC_NR TEXT, STOP_NR TEXT, STOPPING_POINT_NR TEXT, SERVICE_INTERDICTION_CODE TEXT)"
+    )
+    db.execute(
+        "INSERT INTO dino_service_constraint VALUES ('1', 'L', 'V', '1', ?, ?, ?, ?, ?)",
+        (trip_id, consecutive, stop, point, code),
+    )
+
+
 def add_shape(db, shape_id, points):
     db.executemany("INSERT INTO gtfs_shapes (shape_id, shape_pt_lat, shape_pt_lon, shape_pt_sequence) VALUES (?, ?, ?, ?)", [
         (shape_id, lat, lon, index) for index, (lat, lon) in enumerate(points)
@@ -231,6 +243,53 @@ def test_only_types_minus_one_and_five_are_omitted():
         transform(db)
 
         assert [(row[0], row[4], row[5]) for row in stop_times(db)] == [("SA", 0, 0), ("SC", 0, 0), ("SD", 0, 0)]
+
+
+@pytest.mark.parametrize(
+    ("code", "stop_type", "expected", "unconstrained"),
+    [
+        ("A", "0", (1, 0), (0, 0)),
+        ("E", "0", (0, 1), (0, 0)),
+        ("A", "1", (1, 3), (3, 3)),
+        ("E", "1", (3, 1), (3, 3)),
+    ],
+)
+def test_service_constraint_overrides_only_its_restricted_side(code, stop_type, expected, unconstrained):
+    with temporary_database() as db:
+        create_tables(db)
+        add_line(db)
+        db.execute("UPDATE dino_route SET STOPPING_POINT_TYPE = ? WHERE STOP_NR = 'C'", (stop_type,))
+        db.execute(
+            "INSERT INTO dino_trip SELECT VERSION, LINE_NR, STR_LINE_VAR, LINE_DIR_NR, 'T2', TRAIN_NR, "
+            "TIMING_GROUP_NR, DEPARTURE_TIME, DAY_ATTRIBUTE_NR, RESTRICTION, NULL, BIKE_ALLOWED "
+            "FROM dino_trip WHERE TRIP_ID = 'T1'"
+        )
+        add_service_constraint(db, "T1", "3", "C", "1", code)
+
+        transform(db)
+
+        assert db.execute(
+            "SELECT trip_id, pickup_type, drop_off_type FROM gtfs_stop_times "
+            "WHERE stop_id = 'SC' ORDER BY trip_id"
+        ).fetchall() == [
+            ("trip:1:L:V:1:T1:D1", *expected),
+            ("trip:1:L:V:1:T2:D1", *unconstrained),
+        ]
+
+
+@pytest.mark.parametrize("code", ["I", "1"])
+def test_local_origin_destination_constraints_do_not_change_stop_flags(code):
+    with temporary_database() as db:
+        create_tables(db)
+        add_line(db)
+        db.execute("UPDATE dino_route SET STOPPING_POINT_TYPE = '0' WHERE STOP_NR = 'C'")
+        add_service_constraint(db, "T1", "3", "C", "1", code)
+
+        transform(db)
+
+        assert db.execute(
+            "SELECT pickup_type, drop_off_type FROM gtfs_stop_times WHERE stop_id = 'SC'"
+        ).fetchone() == (0, 0)
 
 
 def test_trip_id_and_headsign_are_free_of_whitespace_and_control_characters():

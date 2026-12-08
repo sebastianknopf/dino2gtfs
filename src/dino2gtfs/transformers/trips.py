@@ -36,6 +36,7 @@ BIKES_ALLOWED = {"0": 2, "1": 1}
 # DINO columns identifying a route (one direction of a line variant) and a trip (source mapping keys)
 LINE_KEY = ("VERSION", "LINE_NR", "STR_LINE_VAR", "LINE_DIR_NR")
 TRIP_KEY = (*LINE_KEY, "TRIP_ID")
+SERVICE_CONSTRAINT_KEY = (*TRIP_KEY, "LINE_CONSEC_NR", "STOP_NR", "STOPPING_POINT_NR")
 # DINO stopping point types without a stop time row: pass-through and operational stop
 OMITTED_TYPES = (-1, 5)
 # GTFS (pickup_type, drop_off_type) by DINO stopping point type; 3 is MUST_ARRANGE_WITH_DRIVER.
@@ -170,6 +171,7 @@ class TripsTransformer(TransformerBase):
 
         # Step 4: read route stops, timing patterns and trip specific dwell times
         self._read_route_stops(database)
+        self._read_service_constraints(database)
         self._read_timings(database)
         self._read_trip_dwell_times(database)
 
@@ -331,6 +333,27 @@ class TripsTransformer(TransformerBase):
 
         for stops in self._route_stops.values():
             stops.sort()
+
+    def _read_service_constraints(self, database: sqlite3.Connection) -> None:
+        """Read supported trip-specific boarding and alighting restrictions."""
+        self._service_constraints: dict[SourceKey, set[str]] = {}
+        required = (*SERVICE_CONSTRAINT_KEY, "SERVICE_INTERDICTION_CODE")
+        if not _columns(database, "service_constraint", required, optional=True):
+            return
+
+        for rowid, row in _rows(database, "service_constraint"):
+            context = f"service_constraint.din row {rowid}"
+            code = (_optional(row, "SERVICE_INTERDICTION_CODE") or "").strip().upper()
+            if code not in ("A", "E"):
+                continue
+
+            key = (
+                *_source_key(row, TRIP_KEY, context),
+                _integer(_required(row, "LINE_CONSEC_NR", context), "LINE_CONSEC_NR", context),
+                _required(row, "STOP_NR", context),
+                _required(row, "STOPPING_POINT_NR", context),
+            )
+            self._service_constraints.setdefault(key, set()).add(code)
 
     def _read_shape_geometry(self, database: sqlite3.Connection) -> None:
         """Read the shape points with their travelled meters, and the stop coordinates, for matching stops."""
@@ -542,6 +565,11 @@ class TripsTransformer(TransformerBase):
             active = [vdt for position, vdt in changes if position <= consecutive]
             arrival, departure = times[consecutive]
             pickup, drop_off = PICKUP_DROP_OFF.get(stop_type, (0, 0))
+            constraints = self._service_constraints.get((*key, consecutive, stop, point), set())
+            if "A" in constraints:
+                pickup = 1
+            if "E" in constraints:
+                drop_off = 1
             rows.append({
                 "trip_id": identifier, "arrival_time": _time(arrival), "departure_time": _time(departure),
                 "stop_id": self._stop_id(key[0], stop, point, context), "stop_sequence": len(rows) + 1,
