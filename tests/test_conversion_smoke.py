@@ -66,6 +66,81 @@ def test_end_to_end_exports_agency(tmp_path):
         assert stops[2].startswith(b"S2,")
         assert b"R,agency:1,42,,,0," in archive.read("routes.txt")
 
+
+def test_end_to_end_ignores_unused_missing_ids_and_maps_station_id_collisions(tmp_path):
+    source = tmp_path / "input.zip"
+    destination = tmp_path / "output.zip"
+    database = tmp_path / "debug.db3"
+    config = global_config(tmp_path)
+    with ZipFile(source, "w") as archive:
+        add_calendar(archive)
+        add_route_stops(archive)
+        archive.writestr("stop.din", "VERSION;STOP_NR;STOP_NAME;GLOBAL_ID\n1;1;Test;S1\n")
+        archive.writestr(
+            "stop_point.din",
+            "VERSION;STOP_NR;STOP_AREA_NR;STOPPING_POINT_NR;SEGMENT_ID;GLOBAL_ID\n"
+            "1;99;1;1;1;\n1;1;1;2;-1;S1\n",
+        )
+        archive.writestr("operator.din", "VERSION;OP_CODE;OP_LONG_NAME\n1;1;Operator\n")
+        archive.writestr(
+            "line.din", "VERSION;LINE_NR;STR_LINE_VAR;LINE_DIR_NR;OP_CODE;LINE_NAME;GLOBAL_ID;BRANCH_NR\n"
+            "1;42;a;1;1;42;R;1\n",
+        )
+    assert main(["convert", "--profile", "dino212_default", "--config", str(config),
+                 "--input", str(source), "--output", str(destination), "--database", str(database)]) == 0
+    with closing(sqlite3.connect(database)) as connection:
+        assert connection.execute("SELECT stop_id, location_type FROM gtfs_stops").fetchall() == [("S1", 1)]
+        assert connection.execute("SELECT * FROM map_stop_point_2_stops").fetchall() == [
+            ("1", "1", "1", "2", "S1"),
+        ]
+
+
+def test_end_to_end_trip_uses_segment_minus_one_point(tmp_path):
+    source = tmp_path / "input.zip"
+    destination = tmp_path / "output.zip"
+    database = tmp_path / "debug.db3"
+    config = global_config(tmp_path)
+    with config.open("a") as stream:
+        stream.write("input:\n  crs: EPSG:4326\n")
+    with ZipFile(source, "w") as archive:
+        add_calendar(archive)
+        archive.writestr(
+            "stop.din", "VERSION;STOP_NR;STOP_NAME;GLOBAL_ID;STOP_POS_X;STOP_POS_Y\n"
+            "1;1;First;S1;13;52\n1;2;Second;S2;13.01;52.01\n",
+        )
+        archive.writestr(
+            "stop_point.din", "VERSION;STOP_NR;STOP_AREA_NR;STOPPING_POINT_NR;SEGMENT_ID;GLOBAL_ID\n"
+            "1;1;1;1;-1;P1\n1;2;1;1;1;P2\n1;1;1;2;-1;\n",
+        )
+        archive.writestr(
+            "route.din", "VERSION;LINE_NR;STR_LINE_VAR;LINE_DIR_NR;LINE_CONSEC_NR;STOP_NR;STOPPING_POINT_NR;LENGTH\n"
+            "1;42;a;1;1;1;1;0\n1;42;a;1;2;2;1;100\n",
+        )
+        archive.writestr(
+            "timing_pattern.din",
+            "VERSION;LINE_NR;STR_LINE_VAR;LINE_DIR_NR;LINE_CONSEC_NR;TIMING_GROUP_NR;TT_REL\n"
+            "1;42;a;1;1;1;0\n1;42;a;1;2;1;60\n",
+        )
+        archive.writestr(
+            "trip.din", "VERSION;LINE_NR;STR_LINE_VAR;LINE_DIR_NR;TRIP_ID;TIMING_GROUP_NR;DEPARTURE_TIME;DAY_ATTRIBUTE_NR\n"
+            "1;42;a;1;T1;1;3600;1\n",
+        )
+        archive.writestr("operator.din", "VERSION;OP_CODE;OP_LONG_NAME\n1;1;Operator\n")
+        archive.writestr(
+            "line.din", "VERSION;LINE_NR;STR_LINE_VAR;LINE_DIR_NR;OP_CODE;LINE_NAME;GLOBAL_ID;BRANCH_NR\n"
+            "1;42;a;1;1;42;R;1\n",
+        )
+    assert main(["convert", "--profile", "dino212_default", "--config", str(config),
+                 "--input", str(source), "--output", str(destination), "--database", str(database)]) == 0
+    with closing(sqlite3.connect(database)) as connection:
+        assert connection.execute("SELECT stop_id FROM gtfs_stop_times ORDER BY stop_sequence").fetchall() == [
+            ("P1",), ("P2",),
+        ]
+        assert connection.execute(
+            "SELECT STOPPING_POINT_NR, gtfs_id FROM map_stop_point_2_stops WHERE STOP_ID = '1'"
+        ).fetchall() == [("1", "P1")]
+
+
 def test_default_conversion_retains_import_for_debugging(tmp_path):
     source = tmp_path / "input.zip"
     destination = tmp_path / "output.zip"

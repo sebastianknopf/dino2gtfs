@@ -53,3 +53,15 @@ def test_missing_coordinates_report_station_names_and_unknown_values() -> None:
     assert "stop.din row 2: missing coordinates; 0,0 may be used for missing values (stop '20')" in messages
     assert ("stop_point.din row 1: missing coordinates; stop area or station coordinates may be used "
             "(stop 'Central')") in messages
+
+
+def test_unused_stop_point_without_global_id_has_no_reference_or_coordinate_findings() -> None:
+    with sqlite3.connect(":memory:") as database:
+        database.execute("CREATE TABLE dino_stop (STOP_NR TEXT, STOP_POS_X TEXT, STOP_POS_Y TEXT)")
+        database.execute("INSERT INTO dino_stop VALUES ('10', '1', '2')")
+        database.execute("CREATE TABLE dino_stop_point (VERSION TEXT, STOP_NR TEXT, STOPPING_POINT_NR TEXT, GLOBAL_ID TEXT)")
+        database.execute("INSERT INTO dino_stop_point VALUES ('1', '99', '1', '')")
+        database.execute("CREATE TABLE dino_route (VERSION TEXT, STOP_NR TEXT, STOPPING_POINT_NR TEXT)")
+        result = StopInspector().inspect(database, {"ids": {"stops": {"mode": "global"}}})
+    assert not result.errors
+    assert not result.warnings

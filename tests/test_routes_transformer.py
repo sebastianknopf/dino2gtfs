@@ -7,6 +7,7 @@ from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputErr
 from dino2gtfs.infrastructure.sqlite import temporary_database
 from dino2gtfs.inspectors.global_id import GlobalIdInspector
 from dino2gtfs.inspectors.route import RouteInspector
+from dino2gtfs.inspectors.unique_id import UniqueIdInspector
 from dino2gtfs.transformers.agency import AgencyTransformer
 from dino2gtfs.transformers.routes import RoutesTransformer
 
@@ -458,6 +459,33 @@ def test_global_identity_merges_different_names_modes_and_operators_and_warns(db
     assert len(warnings) == 1
     assert all(text in warnings[0] for text in ("line.din row 1", "line.din row 2", "First", "Last", "GLOBAL_ID", "'G'"))
     assert not any("global ID collision" in record.message for record in caplog.records)
+
+
+@pytest.mark.parametrize("mode", ["global", "template"])
+def test_route_id_inspection_warnings_match_transformer(db, caplog, mode):
+    create_lines(db, [
+        ("1", "42", "a", "1", "A", "Blue", "10", "G", "1"),
+        ("2", "42", "a", "1", "A", "Blue", "10", "G", "1"),
+        ("1", "43", "b", "1", "A", "Red", "10", "G", "2"),
+        ("2", "43", "b", "1", "A", "Green", "10", "G", "2"),
+        ("1", "44", "c", "1", "A", "Other", "10", " G ", "1"),
+    ])
+    settings = {**SETTINGS, "ids": {"routes": {
+        "mode": mode, "template": "route:{gtfs.canonical}",
+    }}}
+    result = UniqueIdInspector().inspect(db, settings)
+    with caplog.at_level(logging.WARNING):
+        transform(db, settings)
+    assert not result.errors
+    assert [finding.message for finding in result.warnings] == [record.message for record in caplog.records]
+
+
+def test_template_route_id_inspection_reports_missing_global_ids(db, caplog):
+    create_lines(db, [("1", "42", "a", "1", "A", "42", "10", "")])
+    result = UniqueIdInspector().inspect(db, SETTINGS)
+    with caplog.at_level(logging.WARNING):
+        transform(db)
+    assert [finding.message for finding in result.warnings] == [record.message for record in caplog.records]
 
 
 def test_global_identity_keeps_different_global_ids_with_same_name_and_mode(db, caplog):

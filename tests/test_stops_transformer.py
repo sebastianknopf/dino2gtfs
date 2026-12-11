@@ -4,6 +4,7 @@ import pytest
 
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
 from dino2gtfs.infrastructure.sqlite import temporary_database
+from dino2gtfs.inspectors.global_id import GlobalIdInspector
 from dino2gtfs.inspectors.unique_id import UniqueIdInspector
 from dino2gtfs.transformers.stops import StopsTransformer
 
@@ -498,7 +499,7 @@ def test_collision_detection_respects_mode_after_global_alias(settings, caplog):
             assert len(mapped_ids) == 2 and mapped_ids[0] == mapped_ids[1]
 
 
-def test_global_mode_rejects_cross_version_global_id_reused_between_stop_kinds():
+def test_global_mode_maps_cross_version_global_id_reused_between_stop_kinds(caplog):
     with temporary_database() as db:
         create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID"], [
             ("1", "1", "Town", "same"),
@@ -506,12 +507,14 @@ def test_global_mode_rejects_cross_version_global_id_reused_between_stop_kinds()
         create_table(db, "stop_point", ["VERSION", "STOP_NR", "STOP_AREA_NR", "STOPPING_POINT_NR", "GLOBAL_ID"], [
             ("2", "1", "1", "1", "same"),
         ])
-        with pytest.raises(InputError, match="same.*station.*platform"):
+        with caplog.at_level(logging.WARNING):
             transform(db, GLOBAL)
-        assert db.execute("SELECT * FROM gtfs_stops").fetchall() == []
+        assert db.execute("SELECT stop_id FROM gtfs_stops").fetchall() == [("same",)]
+        assert db.execute("SELECT gtfs_id FROM map_stop_point_2_stops").fetchall() == [("same",)]
+        assert any("same" in record.message and "mapping the platform" in record.message for record in caplog.records)
 
 
-def test_station_platform_conflict_message_matches_inspection() -> None:
+def test_station_platform_conflict_message_matches_inspection(caplog) -> None:
     with temporary_database() as db:
         create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID"], [
             ("1", "1", "Town", "same"),
@@ -519,10 +522,123 @@ def test_station_platform_conflict_message_matches_inspection() -> None:
         create_table(db, "stop_point", ["VERSION", "STOP_NR", "STOP_AREA_NR", "STOPPING_POINT_NR", "GLOBAL_ID"], [
             ("2", "1", "1", "1", "same"),
         ])
-        findings = UniqueIdInspector().inspect(db, GLOBAL).errors
-        with pytest.raises(InputError) as error:
+        findings = UniqueIdInspector().inspect(db, GLOBAL).warnings
+        with caplog.at_level(logging.WARNING):
             transform(db, GLOBAL)
-        assert [finding.message for finding in findings] == [str(error.value)]
+        assert [finding.message for finding in findings] == [
+            record.message for record in caplog.records if "mapping the platform" in record.message
+        ]
+
+
+@pytest.mark.parametrize("settings", [GLOBAL, TEMPLATE])
+def test_segment_minus_one_is_converted(settings):
+    with temporary_database() as db:
+        create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID", "STOP_POS_X", "STOP_POS_Y"], [
+            ("1", "1", "Town", "S", "13", "52"),
+        ])
+        create_table(db, "stop_point", [
+            "VERSION", "STOP_NR", "STOP_AREA_NR", "STOPPING_POINT_NR", "GLOBAL_ID", "SEGMENT_ID",
+            "STOPPING_POINT_SHORTNAME",
+        ], [
+            ("1", "1", "1", "1", "P", "-1", "active"),
+        ])
+        transform(db, settings)
+        assert db.execute("SELECT stop_code FROM gtfs_stops WHERE location_type = 0").fetchall() == [("active",)]
+        assert db.execute("SELECT STOP_AREA_ID FROM map_stop_point_2_stops").fetchall() == [("1",)]
+
+
+def test_unused_missing_global_id_is_ignored_before_parent_validation(caplog):
+    with temporary_database() as db:
+        create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID", "STOP_POS_X", "STOP_POS_Y"], [
+            ("1", "1", "Town", "S", "13", "52"),
+        ])
+        create_table(db, "stop_point", [
+            "VERSION", "STOP_NR", "STOP_AREA_NR", "STOPPING_POINT_NR", "GLOBAL_ID", "SEGMENT_ID",
+        ], [
+            ("1", "99", "1", "1", "", "7"),
+            ("1", "1", "1", "2", "P", "-1"),
+        ])
+        create_table(db, "route", ["VERSION", "STOP_NR", "STOPPING_POINT_NR"], [("1", "1", "2")])
+        with caplog.at_level(logging.WARNING):
+            transform(db, GLOBAL)
+        assert db.execute("SELECT stop_id FROM gtfs_stops ORDER BY stop_id").fetchall() == [("P",), ("S",)]
+        assert db.execute("SELECT STOP_ID, gtfs_id FROM map_stop_point_2_stops").fetchall() == [("1", "P")]
+        assert "GLOBAL_ID is missing; stop point is not referenced in route.din" in caplog.text
+
+
+def test_unused_missing_global_id_warning_matches_inspection(caplog):
+    with temporary_database() as db:
+        create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID", "STOP_POS_X", "STOP_POS_Y"], [
+            ("1", "1", "Town", "S", "13", "52"),
+        ])
+        create_table(db, "stop_point", [
+            "VERSION", "STOP_NR", "STOP_AREA_NR", "STOPPING_POINT_NR", "STOPPING_POINT_SHORTNAME",
+        ], [("1", "1", "2", "3", "Bay")])
+        create_table(db, "route", ["VERSION", "STOP_NR", "STOPPING_POINT_NR"], [])
+        result = GlobalIdInspector().inspect(db, GLOBAL)
+        with caplog.at_level(logging.WARNING):
+            transform(db, GLOBAL)
+        assert not result.errors
+        assert [finding.message for finding in result.warnings] == [record.message for record in caplog.records]
+
+
+@pytest.mark.parametrize("route_key,referenced", [
+    (("1", "1", "1"), True), (("2", "1", "1"), False),
+    (("1", "2", "1"), False), (("1", "1", "2"), False),
+])
+def test_missing_global_id_is_required_only_for_exact_route_reference(route_key, referenced):
+    with temporary_database() as db:
+        create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID"], [("1", "1", "Town", "S")])
+        create_table(db, "stop_point", [
+            "VERSION", "STOP_NR", "STOP_AREA_NR", "STOPPING_POINT_NR", "GLOBAL_ID",
+        ], [("1", "1", "2", "1", "")])
+        create_table(db, "route", ["VERSION", "STOP_NR", "STOPPING_POINT_NR"], [route_key])
+        if referenced:
+            with pytest.raises(InputError, match="GLOBAL_ID is required"):
+                transform(db, GLOBAL)
+        else:
+            transform(db, GLOBAL)
+            assert db.execute("SELECT * FROM map_stop_point_2_stops").fetchall() == []
+
+
+@pytest.mark.parametrize("columns,rows,message", [
+    (None, [], "route.din: missing DINO source file"),
+    (["VERSION"], [], "route.din: missing required columns"),
+    (["VERSION", "STOP_NR", "STOPPING_POINT_NR"], [("1", "", "1")], "route.din row 1: STOP_NR is required"),
+])
+def test_missing_global_id_does_not_ignore_point_when_route_data_unavailable(columns, rows, message):
+    with temporary_database() as db:
+        create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID"], [("1", "1", "Town", "S")])
+        create_table(db, "stop_point", [
+            "VERSION", "STOP_NR", "STOP_AREA_NR", "STOPPING_POINT_NR", "GLOBAL_ID",
+        ], [("1", "1", "1", "1", "")])
+        if columns is not None:
+            create_table(db, "route", columns, rows)
+        with pytest.raises(InputError, match=message):
+            transform(db, GLOBAL)
+
+
+def test_colliding_points_map_to_their_own_parents_even_when_grouped(caplog):
+    with temporary_database() as db:
+        create_table(db, "stop", [
+            "VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID", "STOP_POS_X", "STOP_POS_Y",
+        ], [
+            ("1", "1", "First", "S", "13", "52"),
+            ("1", "2", "Second", "T", "13", "52"),
+        ])
+        create_table(db, "stop_point", [
+            "VERSION", "STOP_NR", "STOP_AREA_NR", "STOPPING_POINT_NR", "GLOBAL_ID",
+        ], [
+            ("1", "1", "1", "1", "S"),
+            ("1", "2", "1", "1", "S"),
+        ])
+        with caplog.at_level(logging.WARNING):
+            transform(db, GLOBAL)
+        assert db.execute("SELECT stop_id FROM gtfs_stops ORDER BY stop_id").fetchall() == [("S",), ("T",)]
+        assert db.execute("SELECT STOP_ID, gtfs_id FROM map_stop_point_2_stops ORDER BY STOP_ID").fetchall() == [
+            ("1", "S"), ("2", "T"),
+        ]
+        assert len([r for r in caplog.records if "mapping the platform" in r.message]) == 2
 
 
 def test_template_mode_warns_for_global_id_collisions(caplog):
@@ -602,6 +718,7 @@ def test_global_mode_rejects_missing_global_id_without_partial_output(target, gl
                 cols.append("GLOBAL_ID")
                 values.append("")
             create_table(db, "stop_point", cols, [values])
+            create_table(db, "route", ["VERSION", "STOP_NR", "STOPPING_POINT_NR"], [("1", "1", "1")])
         with pytest.raises(InputError, match="GLOBAL_ID is required") as raised:
             transform(db, GLOBAL)
         if target == "platform":
@@ -696,7 +813,7 @@ def test_same_global_id_merges_stations_with_different_source_numbers():
         ]
 
 
-def test_global_ids_are_raw_and_cross_kind_collisions_fail():
+def test_global_ids_are_raw_and_cross_kind_collisions_warn(caplog):
     with temporary_database() as db:
         create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID"], [
             ("1", "1", "Name", " S "),
@@ -715,9 +832,10 @@ def test_global_ids_are_raw_and_cross_kind_collisions_fail():
         create_table(db, "stop_point", ["VERSION", "STOP_NR", "STOP_AREA_NR", "STOPPING_POINT_NR", "GLOBAL_ID"], [
             ("1", "1", "1", "1", "same"),
         ])
-        with pytest.raises(InputError, match="same.*stop.din row 1.*stop_point.din row 1"):
+        with caplog.at_level(logging.WARNING):
             transform(db, GLOBAL)
-        assert db.execute("SELECT * FROM gtfs_stops").fetchall() == []
+        assert db.execute("SELECT gtfs_id FROM map_stop_point_2_stops").fetchall() == [("same",)]
+        assert any("same" in record.message and "mapping the platform" in record.message for record in caplog.records)
 
 
 def test_template_collisions_fail():
