@@ -5,7 +5,10 @@ from collections.abc import Mapping
 from typing import Any
 
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
-from dino2gtfs.domain.diagnostics import ROUTE_NAME_REQUIRED, missing_route_agency, source_name
+from dino2gtfs.domain.diagnostics import (
+    ROUTE_GLOBAL_ID_COLLISION, ROUTE_GLOBAL_ID_MISSING, ROUTE_GLOBAL_NAME_DIFFERS,
+    ROUTE_NAME_REQUIRED, missing_route_agency, source_name,
+)
 from dino2gtfs.domain.id_template import IdTemplate
 from dino2gtfs.transformers.base_transformer import (
     Row,
@@ -276,15 +279,14 @@ class RoutesTransformer(TransformerBase):
             else:
                 identity = _source_key(row, ("BRANCH_NR", "LINE_NR"), context)
                 if global_id is None:
-                    LOGGER.warning("%s: GLOBAL_ID is missing", context)
+                    LOGGER.warning("%s", ROUTE_GLOBAL_ID_MISSING.format(context=context))
                 else:
                     previous_global = global_ids.get(global_id)
                     if previous_global is not None and previous_global[0] != identity:
-                        LOGGER.warning(
-                            "%s: global ID collision in gtfs_routes: %r (%s %r and %s %r)",
-                            context, global_id, previous_global[1], previous_global[2],
-                            context, source_name(row, "LINE_NAME", "LINE_NR"),
-                        )
+                        LOGGER.warning("%s", ROUTE_GLOBAL_ID_COLLISION.format(
+                            context=context, global_id=global_id, previous_context=previous_global[1],
+                            previous_name=previous_global[2], name=source_name(row, "LINE_NAME", "LINE_NR"),
+                        ))
                     global_ids.setdefault(global_id, (identity, context, source_name(row, "LINE_NAME", "LINE_NR")))
 
                 assert self._template is not None
@@ -306,10 +308,10 @@ class RoutesTransformer(TransformerBase):
 
             previous = routes.get(identity)
             if self._mode == "global" and previous is not None and previous[4] != name:
-                LOGGER.warning(
-                    "%s: LINE_NAME %r differs from %r in %s for GLOBAL_ID %r; using the last line.din entry",
-                    context, name, previous[4], previous[2], global_id,
-                )
+                LOGGER.warning("%s", ROUTE_GLOBAL_NAME_DIFFERS.format(
+                    context=context, name=name, previous_name=previous[4],
+                    previous_context=previous[2], global_id=global_id,
+                ))
 
             routes[identity] = (identifier, values, context, global_id, name)
             mappings.setdefault(key, (identity, context))

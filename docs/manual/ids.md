@@ -13,6 +13,8 @@ Replace `entity_name` with a GTFS entity supported by the selected profile. Edit
 
 The [sample configuration](../../config/default.yaml) includes settings for entities and modes that may not yet be implemented by the selected profile.
 
+For routes in global mode, lines sharing a `GLOBAL_ID` are merged, even across versions or line numbers. Different line names produce a warning, and the last source row supplies the route's values. In template mode, routes are grouped by `BRANCH_NR` and `LINE_NR`; a shared global ID across different groups produces a warning instead.
+
 ## DINO Fields
 
 Write a DINO column as `{table.COLUMN}`, using the `.din` filename without its extension for `table`. Column names are matched case-insensitively; the table namespace must match the transformer. For example, `{operator.OP_CODE}` reads the `OP_CODE` column from `operator.din` when that source is supplied by the transformer.

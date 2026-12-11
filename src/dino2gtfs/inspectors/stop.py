@@ -1,5 +1,7 @@
 """Stop source data checks."""
 from dino2gtfs.domain.diagnostics import MISSING_PARENT_STATION, MISSING_SOURCE, MISSING_STOP_COORDINATES, source_name
+from dino2gtfs.domain.errors import InputError
+from dino2gtfs.domain.stops import StopReference, stop_reference, timetable_stop_references
 from dino2gtfs.inspectors.base_inspector import InspectorBase
 from dino2gtfs.inspectors.intf_inspector import InspectionFinding, InspectionResult
 
@@ -46,8 +48,31 @@ class StopInspector(InspectorBase):
 
             point_columns = self.table_columns("stop_point")
             if point_columns:
+                ids = self.settings.get("ids")
+                stops = ids.get("stops") if isinstance(ids, dict) else None
+                global_mode = isinstance(stops, dict) and stops.get("mode") == "global"
+                references: set[StopReference] | None = None
+                reference_error = False
                 for rowid, row in self.table_rows("stop_point"):
                     context = f"stop_point.din row {rowid}"
+                    global_id = row.get("GLOBAL_ID")
+                    if global_mode and (not isinstance(global_id, str) or not global_id.strip()):
+                        try:
+                            key = stop_reference(row, context)
+                        except InputError as exc:
+                            errors.append(self.error(str(exc)))
+                            continue
+                        
+                        if references is None and not reference_error:
+                            try:
+                                references = timetable_stop_references(self.database)
+                            except InputError as exc:
+                                errors.append(self.error(str(exc)))
+                                reference_error = True
+                        
+                        if references is not None and key not in references:
+                            continue
+                    
                     stop_number = row.get("STOP_NR")
                     if isinstance(stop_number, str) and stop_number.strip():
                         if stop_number.strip() not in stop_numbers:

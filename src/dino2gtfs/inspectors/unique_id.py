@@ -1,6 +1,7 @@
 """Basic uniqueness checks for source global IDs."""
 from dino2gtfs.domain.diagnostics import (
-    CONFLICTING_ROUTE_GLOBAL_ID, REPEATED_TRIP_GLOBAL_ID, global_stop_conflict, source_name,
+    REPEATED_TRIP_GLOBAL_ID, ROUTE_GLOBAL_ID_COLLISION, ROUTE_GLOBAL_ID_MISSING,
+    ROUTE_GLOBAL_NAME_DIFFERS, global_stop_conflict, source_name,
 )
 from dino2gtfs.domain.identity import normalize_trip_id
 from dino2gtfs.inspectors.base_inspector import InspectorBase
@@ -21,51 +22,78 @@ class UniqueIdInspector(InspectorBase):
 
         stops = ids.get("stops")
         if isinstance(stops, dict) and stops.get("mode") == "global":
-            station_ids: dict[str, tuple[int, str]] = {}
-            point_ids: dict[str, tuple[int, str]] = {}
+            station_ids: dict[str, tuple[int, str, bool]] = {}
             station_names, station_names_by_number = self.station_names()
-            for table, target, fields in (
-                ("stop", station_ids, ("STOP_NAME", "STOP_NR")),
-                ("stop_point", point_ids, ("STOPPING_POINT_SHORTNAME", "STOP_NR", "STOP_ID")),
-            ):
-                for rowid, row in self.table_rows(table):
-                    value = row.get("GLOBAL_ID")
-                    if isinstance(value, str) and value.strip():
-                        name = source_name(row, *fields)
-                        shortname = row.get("STOPPING_POINT_SHORTNAME")
-                        if table == "stop_point" and (not isinstance(shortname, str) or not shortname.strip()):
-                            name = station_names.get(
-                                (row.get("VERSION"), row.get("STOP_NR")),
-                                station_names_by_number.get(row.get("STOP_NR"), name),
-                            )
-                        target[value.strip()] = (rowid, name)
-            
-            for global_id in station_ids.keys() & point_ids.keys():
-                context = f"stop_point.din row {point_ids[global_id][0]}"
-                errors.append(self.error(global_stop_conflict(
-                    context, global_id, f"stop.din row {station_ids[global_id][0]}",
-                    station_ids[global_id][1], context, point_ids[global_id][1],
+            for rowid, row in self.table_rows("stop"):
+                value = row.get("GLOBAL_ID")
+                if isinstance(value, str) and value.strip():
+                    responsible = row.get("IS_RESPONSIBLE_STOP") == "1"
+                    previous = station_ids.get(value)
+                    if previous is None or responsible or not previous[2]:
+                        station_ids[value] = (rowid, source_name(row, "STOP_NAME", "STOP_NR"), responsible)
+
+            for rowid, row in self.table_rows("stop_point"):
+                value = row.get("GLOBAL_ID")
+                if not isinstance(value, str):
+                    continue
+                
+                station = station_ids.get(value)
+                if station is None:
+                    continue
+                
+                name = source_name(row, "STOPPING_POINT_SHORTNAME")
+                if name == "<unnamed>":
+                    name = station_names.get(
+                        (row.get("VERSION"), row.get("STOP_NR")),
+                        station_names_by_number.get(row.get("STOP_NR"), source_name(row, "STOP_NR", "STOP_ID")),
+                    )
+                
+                context = f"stop_point.din row {rowid}"
+                warnings.append(self.warning(global_stop_conflict(
+                    context, value, f"stop.din row {station[0]}", station[1], context, name,
                 )))
 
         routes = ids.get("routes")
-        if isinstance(routes, dict) and routes.get("mode") == "global":
-            identities: dict[str, tuple[str, int, str]] = {}
+        if isinstance(routes, dict) and routes.get("mode") in ("global", "template"):
+            mode = routes["mode"]
+            global_routes: dict[str, tuple[str | None, str]] = {}
+            template_ids: dict[str, tuple[tuple[str, str], str, str]] = {}
             for rowid, row in self.table_rows("line"):
+                context = f"line.din row {rowid}"
                 global_id = row.get("GLOBAL_ID")
-                branch = row.get("BRANCH_NR")
-                line = row.get("LINE_NR")
-                if isinstance(global_id, str) and global_id.strip():
-                    identity = f"{branch or ''}:{line or ''}"
-                    previous = identities.get(global_id.strip())
+                if mode == "global":
+                    if not isinstance(global_id, str) or not global_id.strip():
+                        continue
                     
-                    if previous is not None and previous[0] != identity:
-                        errors.append(self.error(CONFLICTING_ROUTE_GLOBAL_ID.format(
-                            context=f"line.din row {rowid}", global_id=global_id.strip(),
-                            previous_context=f"line.din row {previous[1]}", previous_name=previous[2],
-                            name=source_name(row, "LINE_NAME", "LINE_NR"),
+                    name_value = row.get("LINE_NAME")
+                    name = name_value if isinstance(name_value, str) and name_value.strip() else None
+                    previous = global_routes.get(global_id)
+                    if previous is not None and previous[0] != name:
+                        warnings.append(self.warning(ROUTE_GLOBAL_NAME_DIFFERS.format(
+                            context=context, name=name, previous_name=previous[0],
+                            previous_context=previous[1], global_id=global_id,
                         )))
-                    else:
-                        identities.setdefault(global_id.strip(), (identity, rowid, source_name(row, "LINE_NAME", "LINE_NR")))
+                    
+                    global_routes[global_id] = (name, context)
+                else:
+                    branch, line = row.get("BRANCH_NR"), row.get("LINE_NR")
+                    if not isinstance(branch, str) or not branch.strip() or not isinstance(line, str) or not line.strip():
+                        continue
+                    
+                    if not isinstance(global_id, str) or not global_id.strip():
+                        warnings.append(self.warning(ROUTE_GLOBAL_ID_MISSING.format(context=context)))
+                        continue
+                    
+                    identity = (branch, line)
+                    previous_id = template_ids.get(global_id)
+                    name = source_name(row, "LINE_NAME", "LINE_NR")
+                    if previous_id is not None and previous_id[0] != identity:
+                        warnings.append(self.warning(ROUTE_GLOBAL_ID_COLLISION.format(
+                            context=context, global_id=global_id, previous_context=previous_id[1],
+                            previous_name=previous_id[2], name=name,
+                        )))
+                    
+                    template_ids.setdefault(global_id, (identity, context, name))
 
         trips = ids.get("trips")
         if isinstance(trips, dict) and trips.get("mode") == "global":

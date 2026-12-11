@@ -9,8 +9,12 @@ from pyproj import CRS, Transformer as CrsTransformer
 from pyproj.exceptions import CRSError, ProjError
 
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
-from dino2gtfs.domain.diagnostics import MISSING_PARENT_STATION, MISSING_STOP_COORDINATES, global_stop_conflict, required_field, source_name
+from dino2gtfs.domain.diagnostics import (
+    MISSING_PARENT_STATION, MISSING_STOP_COORDINATES, global_stop_conflict, required_field,
+    source_name, unused_platform_global_id,
+)
 from dino2gtfs.domain.id_template import IdTemplate
+from dino2gtfs.domain.stops import StopReference, stop_reference, timetable_stop_references
 from dino2gtfs.transformers.base_transformer import (
     Row,
     SourceKey,
@@ -110,7 +114,7 @@ class StopsTransformer(TransformerBase):
         self._load_coordinate_systems(database, settings)
         self._existing_ids = {row[0] for row in database.execute("SELECT stop_id FROM gtfs_stops")}
         self._results: dict[str, tuple[Row, str]] = {}
-        self._global_kinds: dict[str, tuple[str, str, str]] = {}
+        self._global_stations: dict[str, tuple[str, str]] = {}
 
         # Step 3: merge and convert stations
         station_groups = self._group_records(database, "stop", STATION_KEY)
@@ -254,16 +258,6 @@ class StopsTransformer(TransformerBase):
         assert self._template is not None
         return self.render_id(self._template, sources, context, {"stop_kind": kind})
 
-    def _claim_global_kind(self, global_id: str, kind: str, context: str, name: str) -> None:
-        """Ensure that a global ID does not represent both a station and a boarding stop."""
-        previous = self._global_kinds.get(global_id)
-        if previous is not None and previous[0] != kind:
-            station = (previous[1], previous[2]) if previous[0] == "station" else (context, name)
-            platform = (context, name) if kind == "platform" else (previous[1], previous[2])
-            raise InputError(global_stop_conflict(context, global_id, *station, *platform))
-
-        self._global_kinds[global_id] = (kind, context, name)
-
     def _add_stop(self, identifier: str, values: Row, context: str, name: str) -> None:
         """Apply defaults and overrides, fill missing coordinates and register the stop."""
         values = self.apply_configuration(values, self._defaults, self._overrides)
@@ -317,7 +311,7 @@ class StopsTransformer(TransformerBase):
             )
             identifier = self._identifier({"stop": row}, context)
             if self._mode == "global":
-                self._claim_global_kind(identifier, "station", context, source_name(row, "STOP_NAME", "STOP_NR"))
+                self._global_stations[identifier] = (context, source_name(row, "STOP_NAME", "STOP_NR"))
 
             name = self.apply_configuration(
                 {"stop_name": _optional(row, "STOP_NAME")}, self._defaults, self._overrides
@@ -378,29 +372,39 @@ class StopsTransformer(TransformerBase):
             station_by_number.setdefault(key[1], station)
 
         groups: dict[str, list[PointRecord]] = {}
+        references: set[StopReference] | None = None
         for rowid, row in _rows(database, "stop_point"):
             context = f"stop_point.din row {rowid}"
             key = _source_key(row, POINT_KEY, context)
             station = stations.get((key[0], key[1]), station_by_number.get(key[1]))
-            if station is None:
-                raise InputError(MISSING_PARENT_STATION.format(context=context, stop_number=key[1]))
-
             if self._mode == "global":
                 identity = _optional(row, "GLOBAL_ID")
                 if identity is None:
+                    if references is None:
+                        references = timetable_stop_references(database)
+                    
+                    station_name = source_name(station[0], "STOP_NAME", "STOP_NR") if station else None
+                    if stop_reference(row, context) not in references:
+                        LOGGER.warning("%s", unused_platform_global_id(context, row, station_name))
+                        continue
+                    
                     raise InputError(required_field(
-                        context, "GLOBAL_ID", row, source_name(station[0], "STOP_NAME", "STOP_NR")
+                        context, "GLOBAL_ID", row, station_name
                     ))
             else:
                 identity = key[1]
 
-            if self._mode == "global":
-                self._claim_global_kind(
-                    identity, "platform", context,
+            if station is None:
+                raise InputError(MISSING_PARENT_STATION.format(context=context, stop_number=key[1]))
+
+            if self._mode == "global" and identity in self._global_stations:
+                station_context, station_name = self._global_stations[identity]
+                LOGGER.warning("%s", global_stop_conflict(
+                    context, identity, station_context, station_name, context,
                     source_name(row, "STOPPING_POINT_SHORTNAME")
                     if _optional(row, "STOPPING_POINT_SHORTNAME") is not None
                     else source_name(station[0], "STOP_NAME", "STOP_NR"),
-                )
+                ))
 
             groups.setdefault(identity, []).append((row, key, context, station))
 
@@ -415,13 +419,30 @@ class StopsTransformer(TransformerBase):
         for records in groups.values():
             row, key, context, station = next((record for record in reversed(records) if record[3][3]), records[-1])
             parent, parent_id, parent_context, _ = station
+            identifier = self._identifier({"stop": parent, "stop_point": row}, context)
+            if self._mode == "global" and identifier in self._global_stations:
+                for _, source_key, record_context, record_station in records:
+                    target = record_station[1]
+                    if self._results[target][0]["location_type"] != 1:
+                        raise ConfigurationError(f"{record_context}: parent station must have location_type 1")
+                    
+                    previous = mapped.get(source_key)
+                    if previous is not None and previous[0] != target:
+                        raise CollisionError(
+                            f"conflicting map_stop_point_2_stops source identity {source_key!r} "
+                            f"({previous[1]} and {record_context})"
+                        )
+                    
+                    mapped[source_key] = (target, record_context)
+                    mappings.append((source_key, target))
+                
+                continue
+
             if self._results[parent_id][0]["location_type"] != 1:
                 raise ConfigurationError(f"{context}: parent station must have location_type 1")
 
             if "location_type" in self._overrides and self._overrides["location_type"] != 0:
                 raise ConfigurationError(f"{context}: boarding stop must have location_type 0")
-
-            identifier = self._identifier({"stop": parent, "stop_point": row}, context)
 
             # Coordinates fall back from stop point to stop area to station
             xy = _coordinates(row, "STOPPING_POINT_POS_X", "STOPPING_POINT_POS_Y", context)
