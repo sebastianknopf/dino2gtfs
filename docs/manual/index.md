@@ -31,3 +31,15 @@ overrides:
 ```
 
 Mapped route modes and nonblank DINO line names are preserved by these defaults, while every route receives the configured color. An `overrides.routes.route_type` value also determines the route's identity and ID placeholders. For stops, coordinate defaults are used only after point, area and station coordinates are exhausted, before falling back to zero.
+
+Platform codes are disabled by default. To populate them from the boarding-stop short name, use:
+
+```yaml
+defaults:
+  stops:
+    platform_code: "{stop_place.STOPPING_POINT_SHORTNAME}"
+options:
+  extract_platform_codes: true
+```
+
+The placeholder reads `STOPPING_POINT_SHORTNAME` from `stop_point.din` for boarding stops; blank values and stations remain empty. Templates can include literal text and other `{stop_place.COLUMN}` placeholders, in defaults or overrides. Enable this only when the chosen fields are suitable platform codes. When the option is false or omitted, platform codes are suppressed even if configured in defaults or overrides. When enabled, other values remain literal defaults or overrides.

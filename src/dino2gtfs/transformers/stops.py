@@ -1,6 +1,7 @@
 """Transform DINO stations and stopping points into GTFS stops."""
 import logging
 import math
+import re
 import sqlite3
 from collections.abc import Mapping
 from typing import Any
@@ -14,6 +15,7 @@ from dino2gtfs.domain.diagnostics import (
     source_name, unused_platform_global_id,
 )
 from dino2gtfs.domain.id_template import IdTemplate
+from dino2gtfs.domain.identity import UNSAFE_CHARACTERS
 from dino2gtfs.domain.stops import StopReference, stop_reference, timetable_stop_references
 from dino2gtfs.transformers.base_transformer import (
     Row,
@@ -30,12 +32,15 @@ LOGGER = logging.getLogger(__name__)
 
 # GTFS fields written by this transformer
 GTFS_FIELDS = (
-    "stop_id", "stop_name", "stop_code", "stop_lat", "stop_lon", "location_type", "parent_station", "stop_access"
+    "stop_id", "stop_name", "stop_code", "stop_lat", "stop_lon", "location_type", "parent_station", "stop_access",
+    "platform_code",
 )
 # DINO columns identifying a station, stop area and stop point (source mapping keys)
 STATION_KEY = ("VERSION", "STOP_NR")
 AREA_KEY = ("VERSION", "STOP_NR", "STOP_AREA_NR")
 POINT_KEY = ("VERSION", "STOP_NR", "STOP_AREA_NR", "STOPPING_POINT_NR")
+PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
+PLATFORM_FIELD = re.compile(r"stop_place\.([A-Za-z0-9_]+)")
 
 # A source record: row, source key and row context for messages.
 StopRecord = tuple[Row, SourceKey, str]
@@ -105,6 +110,13 @@ class StopsTransformer(TransformerBase):
         point_columns = _columns(
             database, "stop_point", POINT_KEY, optional=True
         )
+        missing_platform_fields = self._platform_code_fields - point_columns if point_columns else set()
+        if missing_platform_fields:
+            raise ConfigurationError(
+                "stops.platform_code refers to columns missing in stop_point.din: "
+                + ", ".join(sorted(missing_platform_fields))
+            )
+        
         area_columns = _columns(database, "stop_area", AREA_KEY, optional=True)
         if self._template is not None:
             self.validate_template_fields(
@@ -157,6 +169,38 @@ class StopsTransformer(TransformerBase):
         """Load defaults, overrides, ID mode and ID template."""
         self._defaults = self.configured_fields(database, settings, "stops", "defaults")
         self._overrides = self.configured_fields(database, settings, "stops", "overrides")
+        options = settings.get("options", {})
+        if not isinstance(options, Mapping):
+            raise ConfigurationError("options must be a mapping")
+        
+        extract_platform_codes = options.get("extract_platform_codes", False)
+        if not isinstance(extract_platform_codes, bool):
+            raise ConfigurationError("options.extract_platform_codes must be a boolean")
+
+        self._platform_code_defaults: dict[str, object] = {}
+        self._platform_code_overrides: dict[str, object] = {}
+        self._platform_code_fields: set[str] = set()
+        for section, configured, platform_config in (
+            ("defaults", self._defaults, self._platform_code_defaults),
+            ("overrides", self._overrides, self._platform_code_overrides),
+        ):
+            if "platform_code" not in configured:
+                continue
+            value = configured.pop("platform_code")
+            if not extract_platform_codes:
+                continue
+            
+            platform_config["platform_code"] = value
+            for placeholder in PLACEHOLDER.findall(str(value or "")):
+                field = PLATFORM_FIELD.fullmatch(placeholder)
+                if field is None:
+                    raise ConfigurationError(
+                        f"{section}.stops.platform_code: unsupported placeholder {{{placeholder}}}; "
+                        "use {stop_place.COLUMN}"
+                    )
+                
+                self._platform_code_fields.add(field.group(1).upper())
+
         for section, configured in (("defaults", self._defaults), ("overrides", self._overrides)):
             if "stop_name" in configured and (
                 not isinstance(configured["stop_name"], str) or not configured["stop_name"].strip()
@@ -258,9 +302,17 @@ class StopsTransformer(TransformerBase):
         assert self._template is not None
         return self.render_id(self._template, sources, context, {"stop_kind": kind})
 
-    def _add_stop(self, identifier: str, values: Row, context: str, name: str) -> None:
+    def _add_stop(
+        self, identifier: str, values: Row, context: str, name: str, point: Row | None = None
+    ) -> None:
         """Apply defaults and overrides, fill missing coordinates and register the stop."""
         values = self.apply_configuration(values, self._defaults, self._overrides)
+        values = self.apply_configuration(
+            values,
+            {field: self._render_platform_code(value, point) for field, value in self._platform_code_defaults.items()},
+            {field: self._render_platform_code(value, point) for field, value in self._platform_code_overrides.items()},
+        )
+        
         missing_coordinates = False
         for field in ("stop_lat", "stop_lon"):
             value = values[field]
@@ -282,6 +334,21 @@ class StopsTransformer(TransformerBase):
             )
 
         self._results[identifier] = (values, context)
+
+    @staticmethod
+    def _render_platform_code(configured: object, point: Row | None) -> object:
+        if not isinstance(configured, str) or not PLACEHOLDER.search(configured):
+            return configured
+        
+        if point is None:
+            return None
+
+        def value(match: re.Match[str]) -> str:
+            field = PLATFORM_FIELD.fullmatch(match.group(1))
+            text = _optional(point, field.group(1).upper()) if field else None
+            return text.strip() if text else ""
+
+        return UNSAFE_CHARACTERS.sub(" ", PLACEHOLDER.sub(value, configured)).strip() or None
 
     def _group_records(
         self, database: sqlite3.Connection, table: str, key_fields: tuple[str, ...]
@@ -326,6 +393,7 @@ class StopsTransformer(TransformerBase):
             self._add_stop(identifier, {
                 "stop_id": identifier, "stop_name": name, "stop_code": _optional(row, "STOP_SHORTNAME"),
                 "stop_lat": lat, "stop_lon": lon, "location_type": 1, "parent_station": None, "stop_access": None,
+                "platform_code": None,
             }, context, source_name(row, "STOP_NAME", "STOP_NR"))
 
             station = (row, identifier, context, row.get("IS_RESPONSIBLE_STOP") == "1")
@@ -460,7 +528,8 @@ class StopsTransformer(TransformerBase):
                 "stop_id": identifier, "stop_name": self._results[parent_id][0]["stop_name"],
                 "stop_code": _optional(row, "STOPPING_POINT_SHORTNAME"), "stop_lat": lat, "stop_lon": lon,
                 "location_type": 0, "parent_station": parent_id, "stop_access": self._stop_access(row, context),
-            }, context, source_name(parent, "STOP_NAME", "STOP_NR"))
+                "platform_code": None,
+            }, context, source_name(parent, "STOP_NAME", "STOP_NR"), row)
 
             for _, source_key, _, _ in records:
                 previous = mapped.get(source_key)

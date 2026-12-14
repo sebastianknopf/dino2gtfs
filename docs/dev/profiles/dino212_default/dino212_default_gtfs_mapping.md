@@ -143,7 +143,7 @@ Every row below is expressed as **GTFS field > DINO origin > conversion/constrai
 | `stop_lat, stop_lon` | stop.din / stop_area.din / stop_point.din position X/Y + coordsys.din | R: WGS84 (EPSG:4326) transformation; boarding stops fall back from point to matching area to station coordinates when X or Y is missing (-1/blank); if no coordinates are available, output latitude=0 and longitude=0 with a warning |
 | `location_type` | DINO stop, stop_area, stop_point hierarchy | R/C: stop.din = 1 station by project policy; stop_point.din = 0 stop/platform; stop_area.din requires GTFS-compliant representation, not automatically location_type=4 |
 | `parent_station` | stop_point.din STOP_NR and STOP_AREA_NR; stop_area.din STOP_NR | R/C: GTFS parent_station must reference a location_type=1 station; never chain stop_point through a location_type=4 boarding area as parent_station |
-| `platform_code` | stop_point.din STOPPING_POINT_SHORTNAME | C: extract only actual platform code |
+| `platform_code` | stop_point.din STOPPING_POINT_SHORTNAME | C: disabled by default; when enabled, the configured `{stop_place.STOPPING_POINT_SHORTNAME}` default copies the boarding-stop short name only when suitable as a platform code |
 | `zone_id` | fare_zone.din stop membership | C: only one semantically valid zone; multi-zone use areas/stop_areas |
 | `wheelchair_boarding` | stop_attribute.din, stop_area_attribute.din, stop_point_attribute.din + attribute.din | C: only documented accessibility attribute codes |
 | `level_id` | `stop_area.din.STOP_AREA_LEVEL` (documented as level information) | C: available only where a verified physical-floor interpretation and a valid levels.txt entity exist; no automatic assumption that DINO level numbers are GTFS floor indices |

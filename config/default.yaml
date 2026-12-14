@@ -12,6 +12,8 @@ defaults:
   routes:
     route_type: 3
     cemv_support: 0
+  stops:
+    platform_code: "{stop_place.STOPPING_POINT_SHORTNAME}"
   stop_times:
     timepoint: 1
 overrides:
@@ -59,6 +61,7 @@ ids:
     template: "segment:{gtfs.canonical}"
 options:
   max_connection_waiting_time_minutes: 10
+  extract_platform_codes: false
 features:
   shapes: true
   headsigns: true

@@ -29,6 +29,130 @@ def create_table(db, name, columns, rows):
     db.executemany(f"INSERT INTO dino_{name} VALUES ({', '.join('?' for _ in columns)})", rows)
 
 
+@pytest.mark.parametrize("enabled", [None, False, True])
+def test_platform_code_source_reference_respects_option(enabled):
+    settings = {**GLOBAL, "defaults": {"stops": {"platform_code": "{stop_place.STOPPING_POINT_SHORTNAME}"}}}
+    if enabled is not None:
+        settings["options"] = {"extract_platform_codes": enabled}
+    with temporary_database() as db:
+        create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID"], [
+            ("1", "1", "Station", "S"),
+        ])
+        create_table(db, "stop_point", ["VERSION", "STOP_NR", "STOP_AREA_NR", "STOPPING_POINT_NR",
+                                      "GLOBAL_ID", "STOPPING_POINT_SHORTNAME"], [
+            ("1", "1", "1", "1", "P", "Track 1"),
+            ("1", "1", "1", "2", "Q", "  "),
+        ])
+        transform(db, settings)
+        assert db.execute("SELECT stop_id, platform_code FROM gtfs_stops ORDER BY stop_id").fetchall() == [
+            ("P", "Track 1" if enabled else None), ("Q", None), ("S", None),
+        ]
+
+
+@pytest.mark.parametrize("section", ["defaults", "overrides"])
+def test_disabled_platform_codes_suppress_configured_values(section):
+    settings = {**GLOBAL, section: {"stops": {"platform_code": "configured"}}}
+    with temporary_database() as db:
+        create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID"], [
+            ("1", "1", "Station", "S"),
+        ])
+        transform(db, settings)
+        assert db.execute("SELECT platform_code FROM gtfs_stops").fetchone() == (None,)
+
+
+@pytest.mark.parametrize("section", ["defaults", "overrides"])
+def test_enabled_platform_codes_preserve_literal_configuration(section):
+    settings = {**GLOBAL, "options": {"extract_platform_codes": True},
+                section: {"stops": {"platform_code": "configured"}}}
+    with temporary_database() as db:
+        create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID"], [
+            ("1", "1", "Station", "S"),
+        ])
+        transform(db, settings)
+        assert db.execute("SELECT platform_code FROM gtfs_stops").fetchone() == ("configured",)
+
+
+def test_enabled_platform_code_source_reference_respects_override():
+    settings = {**GLOBAL, "options": {"extract_platform_codes": True},
+                "defaults": {"stops": {"platform_code": "{stop_place.STOPPING_POINT_SHORTNAME}"}},
+                "overrides": {"stops": {"platform_code": "override"}}}
+    with temporary_database() as db:
+        create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID"], [
+            ("1", "1", "Station", "S"),
+        ])
+        create_table(db, "stop_point", ["VERSION", "STOP_NR", "STOP_AREA_NR", "STOPPING_POINT_NR",
+                                      "GLOBAL_ID", "STOPPING_POINT_SHORTNAME"], [
+            ("1", "1", "1", "1", "P", "Track 1"),
+        ])
+        transform(db, settings)
+        assert db.execute("SELECT platform_code FROM gtfs_stops WHERE stop_id = 'P'").fetchone() == ("override",)
+
+
+@pytest.mark.parametrize("value", ["false", 1, None])
+def test_platform_code_option_requires_boolean(value):
+    with temporary_database() as db:
+        create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID"], [])
+        with pytest.raises(ConfigurationError, match="options.extract_platform_codes"):
+            transform(db, {**GLOBAL, "options": {"extract_platform_codes": value}})
+
+
+def test_platform_code_source_reference_requires_source_column():
+    settings = {**GLOBAL, "defaults": {"stops": {"platform_code": "{stop_place.STOPPING_POINT_SHORTNAME}"}},
+                "options": {"extract_platform_codes": True}}
+    with temporary_database() as db:
+        create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID"], [])
+        create_table(db, "stop_point", ["VERSION", "STOP_NR", "STOP_AREA_NR", "STOPPING_POINT_NR"], [])
+        with pytest.raises(ConfigurationError, match="STOPPING_POINT_SHORTNAME"):
+            transform(db, settings)
+
+
+def test_platform_code_template_substitutes_source_fields():
+    settings = {**GLOBAL, "options": {"extract_platform_codes": True},
+                "defaults": {"stops": {
+                    "platform_code": "Track {stop_place.STOPPING_POINT_SHORTNAME} ({stop_place.STOP_AREA_NR})",
+                }}}
+    with temporary_database() as db:
+        create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID"], [
+            ("1", "1", "Station", "S"),
+        ])
+        create_table(db, "stop_point", ["VERSION", "STOP_NR", "STOP_AREA_NR", "STOPPING_POINT_NR",
+                                      "GLOBAL_ID", "STOPPING_POINT_SHORTNAME"], [
+            ("1", "1", "2", "1", "P", " 3 "),
+        ])
+        transform(db, settings)
+        assert db.execute("SELECT stop_id, platform_code FROM gtfs_stops ORDER BY stop_id").fetchall() == [
+            ("P", "Track 3 (2)"), ("S", None),
+        ]
+
+
+def test_platform_code_override_template_takes_precedence_over_literal_default():
+    settings = {**GLOBAL, "options": {"extract_platform_codes": True},
+                "defaults": {"stops": {"platform_code": "fallback"}},
+                "overrides": {"stops": {"platform_code": "{stop_place.STOPPING_POINT_SHORTNAME}"}}}
+    with temporary_database() as db:
+        create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID"], [
+            ("1", "1", "Station", "S"),
+        ])
+        create_table(db, "stop_point", ["VERSION", "STOP_NR", "STOP_AREA_NR", "STOPPING_POINT_NR",
+                                      "GLOBAL_ID", "STOPPING_POINT_SHORTNAME"], [
+            ("1", "1", "1", "1", "P", " 3 "),
+            ("1", "1", "1", "2", "Q", ""),
+        ])
+        transform(db, settings)
+        assert db.execute("SELECT stop_id, platform_code FROM gtfs_stops ORDER BY stop_id").fetchall() == [
+            ("P", "3"), ("Q", None), ("S", None),
+        ]
+
+
+def test_platform_code_template_rejects_unsupported_placeholder():
+    settings = {**GLOBAL, "options": {"extract_platform_codes": True},
+                "defaults": {"stops": {"platform_code": "{stop.STOP_NAME}"}}}
+    with temporary_database() as db:
+        create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID"], [])
+        with pytest.raises(ConfigurationError, match="unsupported placeholder"):
+            transform(db, settings)
+
+
 @pytest.mark.parametrize("settings", [GLOBAL, TEMPLATE])
 def test_all_stations_and_points_are_transformed_and_mapped(settings):
     with temporary_database() as db:
