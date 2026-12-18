@@ -7,6 +7,7 @@ from typing import Any
 
 from dino2gtfs.domain.diagnostics import NOTICE_MISSING_TEXT, NOTICE_TRUNCATED
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
+from dino2gtfs.domain.field_mapping import FieldMapper, SourceLookup
 from dino2gtfs.transformers.base_transformer import (
     TransformerBase,
     optional_source_value as _optional,
@@ -16,7 +17,6 @@ from dino2gtfs.transformers.base_transformer import (
     source_rows as _rows,
 )
 from dino2gtfs.transformers.trips import OMITTED_TYPES
-from dino2gtfs.transformers.field_mapping import FieldMapper, SourceLookup
 
 LOGGER = logging.getLogger(__name__)
 

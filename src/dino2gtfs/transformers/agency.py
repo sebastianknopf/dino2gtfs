@@ -6,8 +6,8 @@ from typing import Any
 
 from dino2gtfs.domain.diagnostics import MISSING_SOURCE
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
+from dino2gtfs.domain.field_mapping import FieldMapper
 from dino2gtfs.transformers.base_transformer import TransformerBase, required_source_value as _required
-from dino2gtfs.transformers.field_mapping import FieldMapper
 
 LOGGER = logging.getLogger(__name__)
 

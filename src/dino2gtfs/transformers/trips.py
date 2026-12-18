@@ -9,6 +9,7 @@ from typing import Any
 
 from dino2gtfs.domain.diagnostics import INVALID_TRIP_DIRECTION, REPEATED_TRIP_GLOBAL_ID
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
+from dino2gtfs.domain.field_mapping import FieldMapper, SourceLookup
 from dino2gtfs.domain.id_template import IdTemplate
 from dino2gtfs.domain.haversine_function import EARTH_RADIUS, haversine
 from dino2gtfs.domain.identity import UNSAFE_CHARACTERS, normalize_trip_id
@@ -22,7 +23,6 @@ from dino2gtfs.transformers.base_transformer import (
     source_key as _source_key,
     source_rows as _rows,
 )
-from dino2gtfs.transformers.field_mapping import FieldMapper, SourceLookup
 
 LOGGER = logging.getLogger(__name__)
 

@@ -9,6 +9,7 @@ from pyproj import CRS, Transformer as CrsTransformer
 from pyproj.exceptions import CRSError, ProjError
 
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
+from dino2gtfs.domain.field_mapping import FieldMapper, SourceLookup
 from dino2gtfs.domain.diagnostics import (
     MISSING_PARENT_STATION, MISSING_STOP_COORDINATES, global_stop_conflict, required_field,
     source_name, unused_platform_global_id,
@@ -26,7 +27,6 @@ from dino2gtfs.transformers.base_transformer import (
     source_key as _source_key,
     source_rows as _rows,
 )
-from dino2gtfs.transformers.field_mapping import FieldMapper, SourceLookup
 
 LOGGER = logging.getLogger(__name__)
 

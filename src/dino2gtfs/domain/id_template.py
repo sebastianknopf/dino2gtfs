@@ -1,9 +1,9 @@
 """Configurable GTFS identifier templates."""
 from collections.abc import Collection, Mapping
-from string import Formatter
 from typing import Any
 
 from dino2gtfs.domain.errors import ConfigurationError, InputError
+from dino2gtfs.domain.field_mapping import parse_template
 
 
 class IdTemplate:
@@ -30,13 +30,8 @@ class IdTemplate:
         if not isinstance(template, str) or not template.strip():
             raise ConfigurationError(f"{self._config_key}.template must be a non-empty string")
 
-        try:
-            parts = list(Formatter().parse(template))
-        except ValueError as exc:
-            raise ConfigurationError(f"invalid {self._config_key}.template: {exc}") from exc
-
         self._parts: list[tuple[str, str | None]] = []
-        for literal, field, format_spec, conversion in parts:
+        for literal, field, format_spec, conversion in parse_template(template, f"{self._config_key}.template"):
             if field is not None:
                 source, separator, name = field.partition(".")
                 if source not in self._sources or not separator or not name or format_spec or conversion is not None:

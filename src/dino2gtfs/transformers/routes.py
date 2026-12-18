@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
+from dino2gtfs.domain.field_mapping import FieldMapper, SourceLookup
 from dino2gtfs.domain.diagnostics import (
     ROUTE_GLOBAL_ID_COLLISION, ROUTE_GLOBAL_ID_MISSING, ROUTE_GLOBAL_NAME_DIFFERS,
     ROUTE_NAME_REQUIRED, missing_route_agency, source_name,
@@ -20,7 +21,6 @@ from dino2gtfs.transformers.base_transformer import (
     source_key as _source_key,
     source_rows as _rows,
 )
-from dino2gtfs.transformers.field_mapping import FieldMapper, SourceLookup
 
 LOGGER = logging.getLogger(__name__)
 

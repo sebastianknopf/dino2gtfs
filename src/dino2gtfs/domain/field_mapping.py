@@ -7,6 +7,14 @@ from string import Formatter
 from dino2gtfs.domain.errors import ConfigurationError, InputError
 
 
+def parse_template(template: str, config_key: str) -> list[tuple[str, str | None, str | None, str | None]]:
+    """Parse template text while reporting the configuration key on errors."""
+    try:
+        return list(Formatter().parse(template))
+    except ValueError as exc:
+        raise ConfigurationError(f"invalid {config_key}: {exc}") from exc
+
+
 class SourceLookup:
     """Resolve the last imported row matching a set of source columns."""
 
@@ -65,10 +73,7 @@ class FieldMapper:
                 if not isinstance(value, str):
                     continue
                 
-                try:
-                    parts = list(Formatter().parse(value))
-                except ValueError as exc:
-                    raise ConfigurationError(f"invalid {section}.{entity}.{field}: {exc}") from exc
+                parts = parse_template(value, f"{section}.{entity}.{field}")
                 
                 template: list[tuple[str, str | None]] = []
                 for literal, placeholder, format_spec, conversion in parts:
