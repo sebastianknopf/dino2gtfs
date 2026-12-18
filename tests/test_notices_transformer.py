@@ -2,7 +2,7 @@ import logging
 
 import pytest
 
-from dino2gtfs.domain.errors import CollisionError, ConfigurationError
+from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
 from dino2gtfs.infrastructure.sqlite import temporary_database
 from dino2gtfs.inspectors.notice import NoticeInspector
 from dino2gtfs.transformers.notices import NoticesTransformer
@@ -129,6 +129,22 @@ def test_notice_without_text_is_skipped_with_a_warning(caplog):
 
         assert notices(db) == [("notice:57::B", "Text")]
         assert "notice.din row 1" in caplog.text
+
+
+def test_notice_default_uses_last_related_trip_when_source_text_missing():
+    with temporary_database() as db:
+        create_notices(db, ("57", "1", "A", ""))
+        create_trips(db, ("T1", "D1", "A", None), ("T2", "D1", "A", None))
+        settings = {**SETTINGS, "defaults": {"notices": {"display_text": "Trip {trip.TRIP_ID}"}}}
+        transform(db, settings)
+        assert notices(db) == [("notice:57:1:A", "Trip T2")]
+
+
+def test_notice_override_cannot_clear_required_text():
+    with temporary_database() as db:
+        create_notices(db, ("57", "1", "A", "Text"))
+        with pytest.raises(InputError, match="blank required value"):
+            transform(db, {**SETTINGS, "overrides": {"notices": {"display_text": None}}})
 
 
 def test_notice_warnings_match_inspection(caplog: pytest.LogCaptureFixture) -> None:

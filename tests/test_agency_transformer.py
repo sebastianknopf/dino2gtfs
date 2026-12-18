@@ -64,6 +64,24 @@ def test_optional_source_columns_and_language():
         assert db.execute("SELECT * FROM map_operator_2_agency").fetchall() == [(None, "A", "agency:A")]
 
 
+def test_agency_field_templates_use_last_operator_and_preserve_default_precedence():
+    with temporary_database() as db:
+        db.execute("CREATE TABLE dino_operator (VERSION TEXT, OP_CODE TEXT, OP_LONG_NAME TEXT)")
+        db.executemany("INSERT INTO dino_operator VALUES (?, ?, ?)", [
+            ("1", "A", "First"), ("2", "A", "Last"),
+        ])
+        settings = {
+            **SETTINGS,
+            "defaults": {"agency": {**SETTINGS["defaults"]["agency"], "agency_name": "Fallback",
+                                     "agency_phone": "{operator.VERSION}"}},
+            "overrides": {"agency": {"agency_email": "{operator.OP_CODE}@example.org"}},
+        }
+        transform(db, settings)
+        assert db.execute("SELECT agency_name, agency_phone, agency_email FROM gtfs_agency").fetchone() == (
+            "Last", "2", "A@example.org",
+        )
+
+
 @pytest.mark.parametrize("section,source_name", [("defaults", "Source"), ("overrides", "Configured")])
 def test_configured_agency_name_precedence_and_additional_fields(section, source_name):
     settings = {**SETTINGS, "defaults": {"agency": {

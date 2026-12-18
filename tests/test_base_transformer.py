@@ -4,6 +4,7 @@ from dino2gtfs.domain.errors import ConfigurationError, InputError
 from dino2gtfs.infrastructure.sqlite import temporary_database
 from dino2gtfs.transformers.agency import AgencyTransformer
 from dino2gtfs.transformers.base_transformer import TransformerBase
+from dino2gtfs.transformers.field_mapping import FieldMapper, SourceLookup
 from dino2gtfs.transformers.routes import RoutesTransformer
 from dino2gtfs.transformers.stops import StopsTransformer
 
@@ -160,7 +161,7 @@ def test_overrides_take_precedence_and_all_configured_columns_are_inserted():
     ({"missing": {}}, "unknown GTFS entity"),
     ({"stops": {"stop_id": "x"}}, "id field"),
     ({"stops": {"parent_station": "x"}}, "id field"),
-    ({"locations": {"id": "x"}}, "id field"),
+    ({"locations": {"id": "x"}}, "unsupported GTFS entity"),
     ({"stops": {"stop_name": ["invalid"]}}, "scalar SQLite value"),
     ({"stops": {"stop_lat": float("nan")}}, "must be finite"),
     ({"stops": {"wheelchair_boarding": 2**63}}, "SQLite integer range"),
@@ -168,3 +169,66 @@ def test_overrides_take_precedence_and_all_configured_columns_are_inserted():
 def test_invalid_configured_fields_are_rejected_even_for_other_entities(section, configured, message):
     with temporary_database() as db, pytest.raises(ConfigurationError, match=message):
         ExampleTransformer(()).configured_fields(db, {section: configured}, "agency", section)
+
+
+def test_mapping_validation_distinguishes_keys_from_direction_and_limits_entities():
+    transformer = ExampleTransformer(())
+    with temporary_database() as db:
+        assert transformer.configured_fields(
+            db, {"overrides": {"trips": {"direction_id": 1}}}, "trips", "overrides"
+        ) == {"direction_id": 1}
+        for entity, field in (("trips", "shape_id"), ("stops", "zone_id"), ("stop_times", "pickup_type")):
+            with pytest.raises(ConfigurationError):
+                transformer.configured_fields(db, {"overrides": {entity: {field: 1}}}, entity, "overrides")
+        with pytest.raises(ConfigurationError, match="unsupported GTFS entity"):
+            transformer.configured_fields(db, {"defaults": {"shapes": {"shape_pt_lat": 1}}}, "shapes", "defaults")
+
+
+def test_mapper_precedence_missing_values_types_and_last_row():
+    with temporary_database() as db:
+        db.execute("CREATE TABLE dino_trip (ID TEXT, NAME TEXT, NUMBER TEXT)")
+        db.executemany("INSERT INTO dino_trip VALUES (?, ?, ?)", [
+            ("1", "First", "0"), ("1", "Last", "1"), ("2", None, "2"),
+        ])
+        lookup = SourceLookup(db)
+        mapper = FieldMapper(db, "trips", {
+            "trip_short_name": "{trip.NAME}", "bikes_allowed": 2,
+        }, {
+            "trip_headsign": "To {trip.NAME}", "direction_id": "{trip.NUMBER}",
+        }, {"trip": "trip"})
+        first = mapper.apply({"trip_short_name": "Existing", "bikes_allowed": 0}, {
+            "trip": lookup.last("trip", {"ID": "1"}),
+        }, "trip 1")
+        assert first == {
+            "trip_short_name": "Existing", "bikes_allowed": 0, "trip_headsign": "To Last", "direction_id": 1,
+        }
+        missing = mapper.apply({"trip_short_name": None}, {
+            "trip": lookup.last("trip", {"ID": "2"}),
+        }, "trip 2")
+        assert missing["trip_short_name"] is None
+        assert missing["trip_headsign"] is None
+        assert missing["direction_id"] == 2
+        with pytest.raises(ConfigurationError, match="missing column"):
+            FieldMapper(db, "trips", {}, {"trip_headsign": "{trip.MISSING}"}, {"trip": "trip"})
+        with pytest.raises(InputError, match="invalid mapped value"):
+            mapper.apply({}, {"trip": {"NAME": "Name", "NUMBER": "invalid"}}, "trip 3")
+        mapper = FieldMapper(db, "trips", {"direction_id": "{trip.NUMBER}"}, {"direction_id": 0}, {"trip": "trip"})
+        assert mapper.apply({}, {"trip": {"NUMBER": "invalid"}}, "trip 3")["direction_id"] == 0
+
+
+@pytest.mark.parametrize("entity", ["agency", "stops", "routes", "trips", "notices"])
+def test_every_non_key_column_accepts_generic_templates(entity):
+    with temporary_database() as db:
+        db.execute("CREATE TABLE dino_source (VALUE TEXT)")
+        columns = [row[1] for row in db.execute("SELECT * FROM pragma_table_info(?)", ("gtfs_" + entity,))]
+        fields = {
+            field: "{source.VALUE}" for field in columns
+            if field != "parent_station" and (not field.endswith("_id") or field == "direction_id")
+        }
+        configured = ExampleTransformer(()).configured_fields(
+            db, {"overrides": {entity: fields}}, entity, "overrides"
+        )
+        mapper = FieldMapper(db, entity, {}, configured, {"source": "source"})
+        values = mapper.apply({}, {"source": {"VALUE": "1"}}, "source")
+        assert set(values) == set(fields)
+        assert all(value in ("1", 1) for value in values.values())

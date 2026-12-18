@@ -640,21 +640,37 @@ def test_missing_public_name_fails_with_dino_attribute(db, value):
 @pytest.mark.parametrize("section", ["defaults", "overrides"])
 @pytest.mark.parametrize("value", [None, "", "   "])
 @pytest.mark.parametrize("mode", ["global", "template"])
-def test_only_default_short_name_falls_back_when_line_name_missing(db, field, section, value, mode):
+def test_configured_name_falls_back_when_line_name_missing(db, field, section, value, mode):
     create_lines(db, [("1", "42", "a", "1", "A", value, "", "G")])
     settings = {
         **SETTINGS, "ids": {"routes": {"mode": mode, "template": "route:{gtfs.fingerprint}"}},
         section: {"routes": {"route_type": 3, field: "Configured"}},
     }
-    if section == "defaults" and field == "route_short_name":
-        transform(db, settings)
-        assert db.execute("SELECT route_short_name FROM gtfs_routes").fetchall() == [("Configured",)]
-        assert db.execute("SELECT count(*) FROM map_line_2_routes").fetchone() == (1,)
-    else:
-        with pytest.raises(InputError, match=r"line\.din row 1: LINE_NAME is required.*defaults\.routes\.route_short_name"):
-            transform(db, settings)
-        assert db.execute("SELECT * FROM gtfs_routes").fetchall() == []
-        assert db.execute("SELECT * FROM map_line_2_routes").fetchall() == []
+    transform(db, settings)
+    assert db.execute(f"SELECT {field} FROM gtfs_routes").fetchall() == [("Configured",)]
+    assert db.execute("SELECT count(*) FROM map_line_2_routes").fetchone() == (1,)
+
+
+def test_route_mapping_resolves_related_rows_before_identity(db):
+    create_lines(db, [("1", "42", "a", "1", "A", "42", "10", "G")])
+    settings = {
+        **SETTINGS,
+        "ids": {"routes": {"mode": "template", "template": "route:{gtfs.route_type}"}},
+        "overrides": {"routes": {"route_type": "{means_of_transport_desc.TMOT_NR}",
+                                 "route_desc": "{operator.OP_LONG_NAME}"}},
+    }
+    transform(db, settings)
+    assert db.execute("SELECT route_id, route_type, route_desc FROM gtfs_routes").fetchone() == (
+        "route:3", 3, "First",
+    )
+
+
+def test_route_inspector_recognizes_mapped_override_name(db):
+    create_lines(db, [("1", "42", "a", "1", "A", "", "10", "G")])
+    settings = {**SETTINGS, "overrides": {"routes": {"route_short_name": "{line.LINE_NR}"}}}
+    assert RouteInspector().inspect(db, settings).errors == ()
+    transform(db, settings)
+    assert db.execute("SELECT route_short_name FROM gtfs_routes").fetchone() == ("42",)
 
 
 @pytest.mark.parametrize("ids,identifier", [

@@ -70,6 +70,64 @@ def test_end_to_end_exports_agency(tmp_path):
         assert b"R,agency:1,42,,,0," in archive.read("routes.txt")
 
 
+def test_end_to_end_generic_mappings(tmp_path):
+    source = tmp_path / "input.zip"
+    destination = tmp_path / "output.zip"
+    config = global_config(tmp_path)
+    with config.open("a") as stream:
+        stream.write(
+            "  notices:\n    mode: template\n    template: 'notice:{gtfs.canonical}'\n"
+            "  trip_segments:\n    mode: template\n    template: 'segment:{gtfs.canonical}'\n"
+            "features:\n  shapes: false\n  transfers: false\n  notices: true\n"
+            "overrides:\n"
+            "  agency:\n    agency_phone: '{operator.OP_CODE}'\n"
+            "  stops:\n    stop_desc: '{stop.STOP_NAME}'\n"
+            "  routes:\n    route_desc: '{line.LINE_NR}'\n"
+            "  trips:\n    trip_short_name: '{trip.TRIP_ID}'\n"
+            "  stop_times:\n    timepoint: 1\n"
+            "  notices:\n    display_text: 'Notice {notice.NOTICE}'\n"
+        )
+    with ZipFile(source, "w") as archive:
+        add_calendar(archive)
+        archive.writestr("operator.din", "VERSION;OP_CODE;OP_LONG_NAME\n1;1;Operator\n")
+        archive.writestr("stop.din", "VERSION;STOP_NR;STOP_NAME;GLOBAL_ID\n1;1;Station;S1\n")
+        archive.writestr(
+            "stop_point.din", "VERSION;STOP_NR;STOP_AREA_NR;STOPPING_POINT_NR;GLOBAL_ID\n1;1;1;1;P1\n"
+        )
+        archive.writestr(
+            "line.din", "VERSION;LINE_NR;STR_LINE_VAR;LINE_DIR_NR;OP_CODE;LINE_NAME;GLOBAL_ID;BRANCH_NR\n"
+            "1;42;a;1;1;42;R;1\n"
+        )
+        archive.writestr(
+            "route.din", "VERSION;LINE_NR;STR_LINE_VAR;LINE_DIR_NR;LINE_CONSEC_NR;STOP_NR;STOPPING_POINT_NR\n"
+            "1;42;a;1;1;1;1\n"
+        )
+        archive.writestr(
+            "timing_pattern.din",
+            "VERSION;LINE_NR;STR_LINE_VAR;LINE_DIR_NR;LINE_CONSEC_NR;TIMING_GROUP_NR;TT_REL\n"
+            "1;42;a;1;1;1;0\n"
+        )
+        archive.writestr(
+            "trip.din", "VERSION;LINE_NR;STR_LINE_VAR;LINE_DIR_NR;TRIP_ID;TIMING_GROUP_NR;DEPARTURE_TIME;"
+            "DAY_ATTRIBUTE_NR\n1;42;a;1;T1;1;3600;1\n"
+        )
+        archive.writestr("notice.din", "VERSION;LINE_NR;NOTICE;NOTICE_TEXT\n1;42;N;Text\n")
+
+    assert main(["convert", "--profile", "dino212_default", "--config", str(config),
+                 "--input", str(source), "--output", str(destination)]) == 0
+    with ZipFile(destination) as archive:
+        def rows(name):
+            with archive.open(name + ".txt") as stream:
+                return list(csv.DictReader(io.TextIOWrapper(stream, encoding="utf-8-sig", newline="")))
+
+        assert rows("agency")[0]["agency_phone"] == "1"
+        assert all(row["stop_desc"] == "Station" for row in rows("stops"))
+        assert rows("routes")[0]["route_desc"] == "42"
+        assert rows("trips")[0]["trip_short_name"] == "T1"
+        assert rows("stop_times")[0]["timepoint"] == "1"
+        assert rows("notices")[0]["display_text"] == "Notice N"
+
+
 def test_end_to_end_ignores_unused_missing_ids_and_maps_station_id_collisions(tmp_path):
     source = tmp_path / "input.zip"
     destination = tmp_path / "output.zip"

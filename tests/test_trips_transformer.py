@@ -486,7 +486,7 @@ def test_headsign_override_with_unknown_placeholder_or_column_fails():
     with temporary_database() as db:
         create_tables(db)
         add_line(db)
-        settings = {**SETTINGS, "overrides": {"trips": {"trip_headsign": "{trip.TRIP_ID}"}}}
+        settings = {**SETTINGS, "overrides": {"trips": {"trip_headsign": "{unknown.TRIP_ID}"}}}
         with pytest.raises(ConfigurationError, match="unsupported placeholder"):
             transform(db, settings)
 
@@ -497,6 +497,41 @@ def test_headsign_override_with_unknown_placeholder_or_column_fails():
         with pytest.raises(ConfigurationError, match="NOPE"):
             transform(db, settings)
 
+
+def test_trip_mappings_use_related_last_rows_and_allow_clearing_headsign():
+    settings = {
+        **SETTINGS, "overrides": {"trips": {
+            "trip_headsign": None, "direction_id": "{trip.LINE_DIR_NR}",
+            "trip_short_name": "{route.STOP_NR}",
+        }, "stop_times": {"timepoint": 1}},
+    }
+    with temporary_database() as db:
+        create_tables(db)
+        add_line(db)
+        add_branchless_destination(db)
+        transform(db, settings)
+        assert db.execute("SELECT trip_headsign, direction_id, trip_short_name FROM gtfs_trips").fetchone() == (
+            None, 1, "D",
+        )
+        assert db.execute("SELECT DISTINCT timepoint FROM gtfs_stop_times").fetchall() == [(1,)]
+
+
+def test_trip_destination_mapping_uses_last_matching_source_row():
+    settings = {**SETTINGS, "overrides": {"trips": {
+        "trip_short_name": "{vehicle_destination_text.VDT_TEXT_FRONT1}",
+    }}}
+    with temporary_database() as db:
+        create_tables(db)
+        add_line(db)
+        db.execute("INSERT INTO dino_line VALUES ('1', 'L', '7')")
+        db.executemany("INSERT INTO dino_vehicle_destination_text VALUES ('1', '7', ?, ?, NULL)", [
+            ("1", "First"), ("2", "Last"),
+        ])
+        db.executemany("INSERT INTO dino_trip_vdt VALUES ('1', 'L', 'V', '1', 'T1', ?, ?)", [
+            ("1", "1"), ("3", "2"),
+        ])
+        transform(db, settings)
+        assert db.execute("SELECT trip_headsign, trip_short_name FROM gtfs_trips").fetchone() == ("First", "Last")
 
 def test_missing_shape_warns_and_headsign_falls_back_to_last_stop_name(caplog):
     with temporary_database() as db:

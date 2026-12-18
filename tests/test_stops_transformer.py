@@ -144,13 +144,28 @@ def test_platform_code_override_template_takes_precedence_over_literal_default()
         ]
 
 
-def test_platform_code_template_rejects_unsupported_placeholder():
+def test_platform_code_template_rejects_unknown_source():
     settings = {**GLOBAL, "options": {"extract_platform_codes": True},
-                "defaults": {"stops": {"platform_code": "{stop.STOP_NAME}"}}}
+                "defaults": {"stops": {"platform_code": "{unknown.STOP_NAME}"}}}
     with temporary_database() as db:
         create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID"], [])
         with pytest.raises(ConfigurationError, match="unsupported placeholder"):
             transform(db, settings)
+
+
+def test_stop_mapping_uses_parent_and_last_matching_area():
+    settings = {
+        **GLOBAL, "overrides": {"stops": {"stop_desc": "{stop_area.STOP_AREA_NR}"}},
+    }
+    with temporary_database() as db:
+        create_table(db, "stop", ["VERSION", "STOP_NR", "STOP_NAME", "GLOBAL_ID"], [
+            ("1", "1", "Station", "S"),
+        ])
+        create_table(db, "stop_area", ["VERSION", "STOP_NR", "STOP_AREA_NR"], [
+            ("1", "1", "1"), ("1", "1", "2"),
+        ])
+        transform(db, settings)
+        assert db.execute("SELECT stop_desc FROM gtfs_stops").fetchone() == ("2",)
 
 
 @pytest.mark.parametrize("settings", [GLOBAL, TEMPLATE])
