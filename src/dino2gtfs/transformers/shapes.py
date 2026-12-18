@@ -107,6 +107,14 @@ class ShapesTransformer(TransformerBase):
         defaults = self.configured_fields(database, settings, "shapes", "defaults")
         overrides = self.configured_fields(database, settings, "shapes", "overrides")
 
+        options = settings.get("options", {})
+        if not isinstance(options, Mapping):
+            raise ConfigurationError("options must be a mapping")
+        
+        self._extract_incomplete_shapes = options.get("extract_incomplete_shapes", False)
+        if not isinstance(self._extract_incomplete_shapes, bool):
+            raise ConfigurationError("options.extract_incomplete_shapes must be a boolean")
+
         ids = settings.get("ids")
         if not isinstance(ids, Mapping) or not isinstance(ids.get("shapes"), Mapping):
             raise ConfigurationError("ids.shapes must be a mapping with mode")
@@ -131,7 +139,7 @@ class ShapesTransformer(TransformerBase):
         # Step 5: build one shape per version and distinct stop sequence, identified by a hash
         routes = self._read_routes(database)
         route_shapes: dict[SourceKey, ShapeKey] = {}
-        version_shapes: dict[ShapeKey, tuple[list[Point], str]] = {}
+        version_shapes: dict[ShapeKey, list[Point] | None] = {}
         sequences: dict[ShapeKey, list[PointKey]] = {}
         shape_contexts: dict[ShapeKey, list[str]] = {}
         for key, (row, context, records) in routes.items():
@@ -142,7 +150,7 @@ class ShapesTransformer(TransformerBase):
             if shape_key not in version_shapes:
                 sequences[shape_key] = sequence
                 shape_contexts[shape_key] = point_contexts
-                version_shapes[shape_key] = (self._build_path(key[0], sequence, point_contexts), context)
+                version_shapes[shape_key] = self._build_path(key[0], sequence, point_contexts)
 
         # Step 6: map the version shapes to final stops and deduplicate them; the highest ranked version wins
         finals = self._read_final_stops(database)
@@ -154,6 +162,9 @@ class ShapesTransformer(TransformerBase):
                 final_sequences[shape_key] = self._map_final(
                     shape_key[0], sequences[shape_key], finals, shape_contexts[shape_key]
                 )
+
+            if version_shapes[shape_key] is None:
+                continue
 
             final = final_sequences[shape_key]
             if len(final) < 2:
@@ -185,7 +196,10 @@ class ShapesTransformer(TransformerBase):
             contexts[identifier] = context
             shape_ids[final] = identifier
             shape_key = route_shapes[key]
-            path = list(_simplify(version_shapes[shape_key][0]))
+            shape_path = version_shapes[shape_key]
+            assert shape_path is not None
+            path = list(_simplify(shape_path))
+            
             # The shape must start and end exactly at the first and last stop of the route
             if len(path) >= 2:
                 path[0] = self._position(key[0], sequences[shape_key][0], shape_contexts[shape_key][0])
@@ -199,8 +213,10 @@ class ShapesTransformer(TransformerBase):
             "INSERT INTO map_route_2_shapes (VERSION, LINE_NR, STR_LINE_VAR, LINE_DIR_NR, gtfs_id) "
             "VALUES (?, ?, ?, ?, ?)",
             (
-                (*key, shape_ids[final_sequences[route_shapes[key]]]) for key in routes
-                if final_sequences[route_shapes[key]] in shape_ids
+                (*key, None if version_shapes[route_shapes[key]] is None
+                 else shape_ids[final_sequences[route_shapes[key]]])
+                for key in routes
+                if version_shapes[route_shapes[key]] is None or final_sequences[route_shapes[key]] in shape_ids
             ),
         )
 
@@ -353,9 +369,10 @@ class ShapesTransformer(TransformerBase):
 
         return sequence, contexts
 
-    def _build_path(self, version: str, sequence: list[PointKey], contexts: list[str]) -> list[Point]:
+    def _build_path(self, version: str, sequence: list[PointKey], contexts: list[str]) -> list[Point] | None:
         """Join the link geometries along the stopping points, falling back to the source stop positions."""
         path: list[Point] = []
+        incomplete = False
         for index, (origin, destination) in enumerate(zip(sequence, sequence[1:])):
             context = contexts[index]
             link = self._links.get((version, origin, destination))
@@ -365,13 +382,18 @@ class ShapesTransformer(TransformerBase):
                     context=context, link_type="geometry" if link is not None else "in link.din",
                     origin=repr(self._stop_names.get((version, origin[0]), origin[0])),
                     destination=repr(self._stop_names.get((version, destination[0]), destination[0])),
-                    resolution="using a straight line",
+                    resolution="using a straight line" if self._extract_incomplete_shapes else "no shape created",
                 ))
+                
+                if not self._extract_incomplete_shapes:
+                    incomplete = True
+                    continue
+                
                 vertices = [self._position(version, origin, context), self._position(version, destination, contexts[index + 1])]
 
             path.extend(point for point in vertices if not path or point != path[-1])
 
-        return path
+        return None if incomplete else path
 
     def _position(self, version: str, point: PointKey, context: str) -> Point:
         """Look up the position of a stopping point from its stop area, then from its stop."""

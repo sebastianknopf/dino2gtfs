@@ -292,16 +292,19 @@ class TripsTransformer(TransformerBase):
                 "SELECT VERSION, LINE_NR, STR_LINE_VAR, LINE_DIR_NR, gtfs_id FROM map_line_2_routes"
             )
         }
+
         self._service_ids: dict[tuple[str, str, str | None], str] = {
             (row[0], row[1], row[2] or None): row[3] for row in database.execute(
                 "SELECT VERSION, DAY_ATTRIBUTE_NR, RESTRICTION, gtfs_id FROM map_calendar_2_calendar"
             )
         }
-        self._shape_ids: dict[SourceKey, str] = {
+
+        self._shape_ids: dict[SourceKey, str | None] = {
             tuple(row[:4]): row[4] for row in database.execute(
                 "SELECT VERSION, LINE_NR, STR_LINE_VAR, LINE_DIR_NR, gtfs_id FROM map_route_2_shapes"
             )
         }
+
         self._point_ids: dict[SourceKey, set[str]] = {}
         for version, stop, _, point, identifier in database.execute(
             "SELECT VERSION, STOP_ID, STOP_AREA_ID, STOPPING_POINT_NR, gtfs_id FROM map_stop_point_2_stops"
@@ -313,6 +316,7 @@ class TripsTransformer(TransformerBase):
                 "SELECT VERSION, STOP_ID, gtfs_id FROM map_stop_2_stops"
             )
         }
+        
         self._stop_names: dict[str, str] = {
             row[0]: row[1] for row in database.execute(
                 "SELECT stop_id, stop_name FROM gtfs_stops WHERE stop_name IS NOT NULL AND TRIM(stop_name) <> ''"
