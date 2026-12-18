@@ -43,3 +43,12 @@ def test_optional_template_field_does_not_relax_other_fields_or_allow_empty_ids(
     )
     with pytest.raises(InputError, match="produced an empty ID"):
         empty.render({"line": {}}, "line.din row 1", optional_fields=(("line", "OP_CODE"),))
+
+
+def test_id_templates_preserve_source_whitespace_and_report_invalid_braces():
+    settings = {"ids": {"routes": {"mode": "template", "template": "{line.LINE_NR}"}}}
+    template = IdTemplate(settings, "routes", {"line": "line.din"})
+    assert template.render({"line": {"LINE_NR": " 42 "}}, "line.din row 1") == " 42 "
+    settings["ids"]["routes"]["template"] = "{line.LINE_NR"
+    with pytest.raises(ConfigurationError, match=r"invalid ids\.routes\.template"):
+        IdTemplate(settings, "routes", {"line": "line.din"})

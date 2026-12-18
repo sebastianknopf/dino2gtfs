@@ -340,12 +340,12 @@ def test_missing_global_id_message_matches_inspection(db: sqlite3.Connection) ->
     assert "(route '42')" in str(error.value)
 
 
-def test_missing_route_name_message_matches_inspection(db: sqlite3.Connection) -> None:
+def test_missing_route_name_is_reported_by_inspection_and_transformer(db: sqlite3.Connection) -> None:
     create_lines(db, [("1", "42", "a", "1", "A", "", "unknown", "G")])
     findings = RouteInspector().inspect(db, SETTINGS).errors
     with pytest.raises(InputError) as error:
         transform(db)
-    assert [finding.message for finding in findings] == [str(error.value)]
+    assert [finding.message for finding in findings] == ["line.din row 1: LINE_NAME is required (route '42')"]
     assert "(route '42')" in str(error.value)
 
 
@@ -665,10 +665,10 @@ def test_route_mapping_resolves_related_rows_before_identity(db):
     )
 
 
-def test_route_inspector_recognizes_mapped_override_name(db):
+def test_route_inspector_reports_raw_missing_name_even_when_override_allows_conversion(db):
     create_lines(db, [("1", "42", "a", "1", "A", "", "10", "G")])
     settings = {**SETTINGS, "overrides": {"routes": {"route_short_name": "{line.LINE_NR}"}}}
-    assert RouteInspector().inspect(db, settings).errors == ()
+    assert len(RouteInspector().inspect(db, settings).errors) == 1
     transform(db, settings)
     assert db.execute("SELECT route_short_name FROM gtfs_routes").fetchone() == ("42",)
 

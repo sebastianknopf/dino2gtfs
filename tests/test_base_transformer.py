@@ -1,10 +1,10 @@
 import pytest
 
 from dino2gtfs.domain.errors import ConfigurationError, InputError
+from dino2gtfs.domain.field_mapping import FieldMapper, SourceLookup
 from dino2gtfs.infrastructure.sqlite import temporary_database
 from dino2gtfs.transformers.agency import AgencyTransformer
 from dino2gtfs.transformers.base_transformer import TransformerBase
-from dino2gtfs.transformers.field_mapping import FieldMapper, SourceLookup
 from dino2gtfs.transformers.routes import RoutesTransformer
 from dino2gtfs.transformers.stops import StopsTransformer
 
@@ -232,3 +232,12 @@ def test_every_non_key_column_accepts_generic_templates(entity):
         values = mapper.apply({}, {"source": {"VALUE": "1"}}, "source")
         assert set(values) == set(fields)
         assert all(value in ("1", 1) for value in values.values())
+
+
+def test_field_templates_trim_source_values_and_report_invalid_braces():
+    with temporary_database() as db:
+        db.execute("CREATE TABLE dino_trip (NAME TEXT)")
+        mapper = FieldMapper(db, "trips", {}, {"trip_headsign": "{trip.NAME}"}, {"trip": "trip"})
+        assert mapper.apply({}, {"trip": {"NAME": " Destination "}}, "trip")["trip_headsign"] == "Destination"
+        with pytest.raises(ConfigurationError, match=r"invalid overrides\.trips\.trip_headsign"):
+            FieldMapper(db, "trips", {}, {"trip_headsign": "{trip.NAME"}, {"trip": "trip"})
