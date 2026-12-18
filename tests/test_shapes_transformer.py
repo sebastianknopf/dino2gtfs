@@ -10,7 +10,9 @@ from dino2gtfs.transformers.shapes import ShapesTransformer
 SETTINGS = {
     "input": {"crs": "EPSG:4326"},
     "ids": {"shapes": {"mode": "template", "template": "shape:{gtfs.canonical}"}},
+    "options": {"extract_incomplete_shapes": True},
 }
+STRICT_SETTINGS = {key: value for key, value in SETTINGS.items() if key != "options"}
 
 
 def transform(db, settings=SETTINGS):
@@ -151,6 +153,71 @@ def test_missing_geometry_falls_back_to_stops_with_warning(caplog):
         assert (
             "no link geometry between stopping points 'A' and 'B'"
         ) in caplog.text
+
+
+@pytest.mark.parametrize("missing", ["link", "geometry"])
+@pytest.mark.parametrize("explicit_false", [False, True])
+def test_incomplete_route_is_mapped_to_null_by_default(missing, explicit_false, caplog):
+    settings = {**STRICT_SETTINGS, "options": {"extract_incomplete_shapes": False}} if explicit_false else STRICT_SETTINGS
+    with temporary_database() as db:
+        create_tables(db)
+        for stop, lon in (("A", 8.0), ("B", 8.2), ("C", 8.4)):
+            add_stop(db, "1", stop, 50.0, lon)
+        add_route(db, "1", "L", ["A", "B", "C"])
+        db.executemany("INSERT INTO dino_link_geometry VALUES ('1', 'AB', ?, ?, ?)", [
+            ("1", "8.0", "50.0"), ("2", "8.2", "50.0"),
+        ])
+        if missing == "link":
+            db.execute("DELETE FROM dino_link WHERE LINK_ID = 'BC'")
+        db.execute("DELETE FROM dino_stop_area")
+
+        with caplog.at_level(logging.WARNING):
+            transform(db, settings)
+
+        assert db.execute("SELECT * FROM gtfs_shapes").fetchall() == []
+        assert db.execute("SELECT * FROM map_route_2_shapes").fetchall() == [("1", "L", "V", "1", None)]
+        assert "no shape created" in caplog.text
+
+
+@pytest.mark.parametrize("missing_version", ["1", "2"])
+def test_incomplete_routes_do_not_share_complete_shapes(missing_version):
+    with temporary_database() as db:
+        create_tables(db)
+        for version in ("1", "2"):
+            add_stop(db, version, "A", 50.0, 8.0)
+            add_stop(db, version, "B", 50.0, 8.2)
+            add_route(db, version, "L", ["A", "B"])
+        complete_version = "2" if missing_version == "1" else "1"
+        db.executemany("INSERT INTO dino_link_geometry VALUES (?, 'AB', ?, ?, ?)", [
+            (complete_version, "1", "8.0", "50.0"), (complete_version, "2", "8.2", "50.0"),
+        ])
+        transform(db, STRICT_SETTINGS)
+        expected = f"shape:{complete_version}:L:V:1"
+        assert db.execute("SELECT DISTINCT shape_id FROM gtfs_shapes").fetchall() == [(expected,)]
+        assert dict(db.execute("SELECT VERSION, gtfs_id FROM map_route_2_shapes")) == {
+            missing_version: None, complete_version: expected,
+        }
+
+
+def test_routes_with_same_incomplete_sequence_each_have_null_mapping():
+    with temporary_database() as db:
+        create_tables(db)
+        add_stop(db, "1", "A", 50.0, 8.0)
+        add_stop(db, "1", "B", 50.0, 8.2)
+        add_route(db, "1", "L1", ["A", "B"], links=False)
+        add_route(db, "1", "L2", ["A", "B"], links=False)
+        transform(db, STRICT_SETTINGS)
+        assert db.execute("SELECT LINE_NR, gtfs_id FROM map_route_2_shapes ORDER BY LINE_NR").fetchall() == [
+            ("L1", None), ("L2", None),
+        ]
+
+
+@pytest.mark.parametrize("value", [None, "false", 1])
+def test_extract_incomplete_shapes_requires_boolean(value):
+    with temporary_database() as db:
+        create_tables(db)
+        with pytest.raises(ConfigurationError, match="options.extract_incomplete_shapes"):
+            transform(db, {**STRICT_SETTINGS, "options": {"extract_incomplete_shapes": value}})
 
 
 def test_routes_with_same_final_stops_share_the_shape_of_the_highest_ranked_version():

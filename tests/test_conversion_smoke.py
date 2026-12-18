@@ -1,6 +1,9 @@
 from zipfile import ZipFile
 from contextlib import closing
+import csv
+import io
 import sqlite3
+import pytest
 from dino2gtfs.cli import main
 
 
@@ -95,13 +98,17 @@ def test_end_to_end_ignores_unused_missing_ids_and_maps_station_id_collisions(tm
         ]
 
 
-def test_end_to_end_trip_uses_segment_minus_one_point(tmp_path):
+@pytest.mark.parametrize("extract_incomplete_shapes", [False, True])
+def test_end_to_end_trip_uses_segment_minus_one_point(tmp_path, extract_incomplete_shapes):
     source = tmp_path / "input.zip"
     destination = tmp_path / "output.zip"
     database = tmp_path / "debug.db3"
     config = global_config(tmp_path)
     with config.open("a") as stream:
-        stream.write("input:\n  crs: EPSG:4326\n")
+        stream.write(
+            "input:\n  crs: EPSG:4326\noptions:\n  extract_incomplete_shapes: "
+            f"{str(extract_incomplete_shapes).lower()}\n"
+        )
     with ZipFile(source, "w") as archive:
         add_calendar(archive)
         archive.writestr(
@@ -139,6 +146,18 @@ def test_end_to_end_trip_uses_segment_minus_one_point(tmp_path):
         assert connection.execute(
             "SELECT STOPPING_POINT_NR, gtfs_id FROM map_stop_point_2_stops WHERE STOP_ID = '1'"
         ).fetchall() == [("1", "P1")]
+        shape_id = connection.execute("SELECT gtfs_id FROM map_route_2_shapes").fetchone()[0]
+        assert (shape_id is not None) == extract_incomplete_shapes
+        assert connection.execute("SELECT shape_id FROM gtfs_trips").fetchone() == (shape_id,)
+        distances = connection.execute("SELECT shape_dist_traveled FROM gtfs_stop_times").fetchall()
+        assert all((distance is not None) == extract_incomplete_shapes for (distance,) in distances)
+    with ZipFile(destination) as archive:
+        with archive.open("trips.txt") as stream:
+            trips = list(csv.DictReader(io.TextIOWrapper(stream, encoding="utf-8-sig", newline="")))
+        with archive.open("stop_times.txt") as stream:
+            stop_times = list(csv.DictReader(io.TextIOWrapper(stream, encoding="utf-8-sig", newline="")))
+        assert [trip["shape_id"] for trip in trips] == [shape_id or ""]
+        assert all(bool(stop["shape_dist_traveled"]) == extract_incomplete_shapes for stop in stop_times)
 
 
 def test_default_conversion_retains_import_for_debugging(tmp_path):

@@ -211,6 +211,20 @@ def test_trip_without_shape_has_no_distances():
         assert db.execute("SELECT DISTINCT shape_dist_traveled FROM gtfs_stop_times").fetchall() == [(None,)]
 
 
+def test_trip_with_null_shape_mapping_has_no_shape_or_distances(caplog):
+    with temporary_database() as db:
+        create_tables(db)
+        add_line(db, shape=False)
+        db.execute("INSERT INTO map_route_2_shapes VALUES ('1', 'L', 'V', '1', NULL)")
+
+        with caplog.at_level(logging.WARNING):
+            transform(db)
+
+        assert db.execute("SELECT shape_id FROM gtfs_trips").fetchall() == [(None,)]
+        assert db.execute("SELECT DISTINCT shape_dist_traveled FROM gtfs_stop_times").fetchall() == [(None,)]
+        assert "has no shape" in caplog.text
+
+
 def test_stop_without_coordinates_fails():
     with temporary_database() as db:
         create_tables(db)
