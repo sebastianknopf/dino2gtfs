@@ -62,6 +62,7 @@ ids:
 options:
   max_connection_waiting_time_minutes: 10
   extract_platform_codes: false
+  extract_incomplete_shapes: false
 features:
   shapes: true
   headsigns: true

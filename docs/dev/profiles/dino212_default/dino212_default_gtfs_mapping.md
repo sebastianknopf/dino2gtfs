@@ -210,7 +210,7 @@ Every row below is expressed as **GTFS field > DINO origin > conversion/constrai
 
 | GTFS field(s) | DINO source / provenance | Transformation and guard |
 |---|---|---|
-| `shape_id` | route.din path identity + link.din references | R |
+| `shape_id` | route.din path identity + link.din references | R: omit the entire route shape if any link or geometry is missing, unless `options.extract_incomplete_shapes` enables straight-line fallback |
 | `shape_pt_lat, shape_pt_lon` | link_geometry.din, link_force_point.din + coordsys.din | R: correctly ordered WGS84 vertices |
 | `shape_pt_sequence` | link geometry vertex order | R: monotonically increasing |
 | `shape_dist_traveled` | link geometry path length | R/C: cumulative distance |

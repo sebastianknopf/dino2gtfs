@@ -43,3 +43,5 @@ options:
 ```
 
 The placeholder reads `STOPPING_POINT_SHORTNAME` from `stop_point.din` for boarding stops; blank values and stations remain empty. Templates can include literal text and other `{stop_place.COLUMN}` placeholders, in defaults or overrides. Enable this only when the chosen fields are suitable platform codes. When the option is false or omitted, platform codes are suppressed even if configured in defaults or overrides. When enabled, other values remain literal defaults or overrides.
+
+Shapes are created only when every link in the route has geometry. Routes with a missing link or geometry are mapped to a null shape ID, so their trips have no shape or shape distances. Set `options.extract_incomplete_shapes: true` to use straight lines between stop positions for missing links or geometries instead.
