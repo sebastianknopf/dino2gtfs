@@ -84,6 +84,7 @@ For merged stops, the mapping context uses the last station or boarding-point so
   - `operator`: the last row matching the line's version and `OP_CODE`.
 
 The last line in a merged route supplies its mapped values. A configured `route_type` can also affect the generated route ID.
+Route inspection checks the raw `LINE_NAME`, so it reports a missing source name even when a mapping supplies one during conversion.
 
 ### `trips`
 
