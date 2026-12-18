@@ -22,6 +22,7 @@ from dino2gtfs.transformers.base_transformer import (
     source_key as _source_key,
     source_rows as _rows,
 )
+from dino2gtfs.transformers.field_mapping import FieldMapper, SourceLookup
 
 LOGGER = logging.getLogger(__name__)
 
@@ -44,9 +45,6 @@ OMITTED_TYPES = (-1, 5)
 PICKUP_DROP_OFF = {1: (3, 3), 2: (1, 0), 3: (0, 1)}
 # Column of vehicle_destination_text.din used as headsign
 HEADSIGN_COLUMN = "VDT_TEXT_FRONT1"
-# Placeholders allowed in the configured trip_headsign, e.g. {vehicle_destination_text.VDT_TEXT_INTERIOR1}
-PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
-DESTINATION_FIELD = re.compile(r"vehicle_destination_text\.([A-Za-z0-9_]+)")
 # A route stop: LINE_CONSEC_NR, STOP_NR, STOPPING_POINT_NR and STOPPING_POINT_TYPE.
 RouteStop = tuple[int, str, str, int]
 # A coordinate: latitude and longitude.
@@ -161,6 +159,17 @@ class TripsTransformer(TransformerBase):
         trip_columns = _columns(database, "trip", (*TRIP_KEY, "TIMING_GROUP_NR", "DEPARTURE_TIME", "DAY_ATTRIBUTE_NR"))
         _columns(database, "route", (*LINE_KEY, "LINE_CONSEC_NR", "STOP_NR", "STOPPING_POINT_NR"))
         _columns(database, "timing_pattern", (*LINE_KEY, "LINE_CONSEC_NR", "TIMING_GROUP_NR", "TT_REL"))
+        sources = {
+            "trip": "trip", "line": "line", "route": "route", "timing_pattern": "timing_pattern",
+            "trip_stop_time": "trip_stop_time", "service_constraint": "service_constraint",
+            "trip_vdt": "trip_vdt", "vehicle_destination_text": "vehicle_destination_text",
+        }
+        
+        self._lookup = SourceLookup(database)
+        self._mapper = FieldMapper(database, "trips", self._defaults, self._overrides, sources)
+        self._stop_time_mapper = FieldMapper(
+            database, "stop_times", self._stop_time_defaults, self._stop_time_overrides, sources
+        )
         if self._template is not None:
             self.validate_template_fields(self._template, {"trip": trip_columns})
 
@@ -208,11 +217,16 @@ class TripsTransformer(TransformerBase):
                 mappings.append(((*key, row["DAY_ATTRIBUTE_NR"], _optional(row, "RESTRICTION")), identifier))
 
         # Step 7: write trips, stop times and the trip mapping table
-        self.insert_with_configuration(database, "trips", TRIP_FIELDS, trips, self._defaults, self._overrides)
         self.insert_with_configuration(
-            database, "stop_times", STOP_TIME_FIELDS, stop_times,
-            self._stop_time_defaults, self._stop_time_overrides,
+            database, "trips", tuple(dict.fromkeys((*TRIP_FIELDS, *self._defaults, *self._overrides))), trips, {}, {}
         )
+        
+        self.insert_with_configuration(
+            database, "stop_times",
+            tuple(dict.fromkeys((*STOP_TIME_FIELDS, *self._stop_time_defaults, *self._stop_time_overrides))),
+            stop_times, {}, {},
+        )
+        
         database.executemany(
             "INSERT INTO map_trip_2_trips "
             "(VERSION, LINE_NR, STR_LINE_VAR, LINE_DIR_NR, TRIP_ID, DAY_ATTRIBUTE_NR, RESTRICTION, gtfs_id) "
@@ -239,23 +253,10 @@ class TripsTransformer(TransformerBase):
         self._shapes_enabled = features.get("shapes", True) is not False
         self._headsigns_enabled = features.get("headsigns", True) is not False
         if not self._headsigns_enabled:
+            self._defaults.pop("trip_headsign", None)
+            self._overrides.pop("trip_headsign", None)
             self._stop_time_defaults.pop("stop_headsign", None)
             self._stop_time_overrides.pop("stop_headsign", None)
-
-        # The trip headsign is resolved per trip, so it is not applied as a plain default or override
-        self._headsign_default = self._defaults.pop("trip_headsign", None)
-        self._headsign_override = self._overrides.pop("trip_headsign", None)
-        self._headsign_fields: set[str] = set()
-        for section, configured in (("defaults", self._headsign_default), ("overrides", self._headsign_override)):
-            for placeholder in PLACEHOLDER.findall(str(configured or "")):
-                field = DESTINATION_FIELD.fullmatch(placeholder)
-                if field is None:
-                    raise ConfigurationError(
-                        f"{section}.trips.trip_headsign: unsupported placeholder {{{placeholder}}}; "
-                        "use {vehicle_destination_text.COLUMN}"
-                    )
-
-                self._headsign_fields.add(field.group(1).upper())
 
         ids = settings.get("ids")
         if not isinstance(ids, Mapping) or not isinstance(ids.get("trips"), Mapping):
@@ -425,13 +426,6 @@ class TripsTransformer(TransformerBase):
 
         # The branch of a destination text is optional; texts without branch are valid for every branch
         columns = _columns(database, "vehicle_destination_text", ("VERSION", "VDT_NR"), optional=True)
-        missing = self._headsign_fields - columns if columns else set()
-        if missing:
-            raise ConfigurationError(
-                "trips.trip_headsign refers to columns missing in vehicle_destination_text.din: "
-                + ", ".join(sorted(missing))
-            )
-
         for rowid, row in _rows(database, "vehicle_destination_text") if columns else ():
             context = f"vehicle_destination_text.din row {rowid}"
             branch = _optional(row, "BRANCH_NR") or ""
@@ -499,7 +493,7 @@ class TripsTransformer(TransformerBase):
         if self._headsigns_enabled:
             destination = self._trip_destination(key, stops)
             source_headsign = self._headsign_text(destination)
-            trip_headsign = self._resolve_headsign(source_headsign, destination)
+            trip_headsign = source_headsign
             if trip_headsign is None:
                 # Fall back to the name of the last stop
                 trip_headsign = self._stop_names.get(stop_rows[-1]["stop_id"])
@@ -509,12 +503,52 @@ class TripsTransformer(TransformerBase):
                 if stop["stop_headsign"] == source_headsign:
                     stop["stop_headsign"] = None
 
-        return {
+        sources = self._mapping_sources(row, key)
+        trip = self._mapper.apply({
             "trip_id": identifier, "route_id": route_id, "service_id": service_id,
             "trip_headsign": trip_headsign, "trip_short_name": _optional(row, "TRAIN_NR"),
             "direction_id": int(direction) - 1, "shape_id": shape_id,
             "bikes_allowed": BIKES_ALLOWED.get((_optional(row, "BIKE_ALLOWED") or "").strip(), 0),
-        }, stop_rows
+        }, sources, context)
+        
+        if isinstance(trip.get("trip_headsign"), str):
+            trip["trip_headsign"] = UNSAFE_CHARACTERS.sub(" ", trip["trip_headsign"]).strip() or None
+        
+        return trip, [self._stop_time_mapper.apply(stop, sources, context) for stop in stop_rows]
+
+    def _mapping_sources(self, trip: Row, key: SourceKey) -> dict[str, Row | None]:
+        required = self._mapper.required_sources | self._stop_time_mapper.required_sources
+        result: dict[str, Row | None] = {"trip": trip}
+        line_keys = dict(zip(LINE_KEY, key[:4]))
+        for table, keys in (
+            ("line", {"VERSION": key[0], "LINE_NR": key[1]}),
+            ("route", line_keys),
+            ("timing_pattern", {**line_keys, "TIMING_GROUP_NR": trip.get("TIMING_GROUP_NR")}),
+            ("trip_stop_time", {"VERSION": key[0], "LINE_NR": key[1], "TRIP_ID": key[4]}),
+            ("service_constraint", dict(zip(TRIP_KEY, key))),
+            ("trip_vdt", dict(zip(TRIP_KEY, key))),
+        ):
+            if table in required or (table in ("line", "trip_vdt") and "vehicle_destination_text" in required):
+                result[table] = self._lookup.last(table, keys)
+        
+        if "vehicle_destination_text" in required:
+            vdt = result.get("trip_vdt") or {}
+            line = result.get("line") or {}
+            text_keys = {"VERSION": key[0], "BRANCH_NR": line.get("BRANCH_NR") or "", "VDT_NR": vdt.get("VDT_NR")}
+            columns = _columns(self._lookup.database, "vehicle_destination_text", (), optional=True)
+            if "BRANCH_NR" not in columns:
+                result["vehicle_destination_text"] = self._lookup.last(
+                    "vehicle_destination_text", {"VERSION": key[0], "VDT_NR": vdt.get("VDT_NR")}
+                )
+            else:
+                result["vehicle_destination_text"] = (
+                    self._lookup.last("vehicle_destination_text", text_keys, ("BRANCH_NR",))
+                    or self._lookup.last(
+                        "vehicle_destination_text", {**text_keys, "BRANCH_NR": None}, ("BRANCH_NR",)
+                    )
+                )
+        
+        return result
 
     def _stop_times(
         self, row: Row, key: SourceKey, stops: list[RouteStop], context: str
@@ -621,27 +655,6 @@ class TripsTransformer(TransformerBase):
     def _headsign_text(destination: Row | None) -> str | None:
         text = _optional(destination, HEADSIGN_COLUMN) if destination else None
         return UNSAFE_CHARACTERS.sub(" ", text).strip() or None if text else None
-
-    def _resolve_headsign(self, source_headsign: str | None, destination: Row | None) -> str | None:
-        """Prefer the configured override, then the destination text, then the configured default."""
-        return (
-            self._render_headsign(self._headsign_override, destination)
-            or source_headsign
-            or self._render_headsign(self._headsign_default, destination)
-        )
-
-    @staticmethod
-    def _render_headsign(configured: object, destination: Row | None) -> str | None:
-        """Substitute the vehicle_destination_text placeholders of a configured headsign."""
-        if configured is None:
-            return None
-
-        def value(match: re.Match[str]) -> str:
-            field = DESTINATION_FIELD.fullmatch(match.group(1))
-            text = _optional(destination, field.group(1).upper()) if destination and field else None
-            return text.strip() if text else ""
-
-        return UNSAFE_CHARACTERS.sub(" ", PLACEHOLDER.sub(value, str(configured))).strip() or None
 
     def _stop_id(self, version: str, stop: str, point: str, context: str) -> str:
         """Resolve the final stop ID of a route stop, falling back to the station for stopping point 0."""

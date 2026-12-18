@@ -16,6 +16,7 @@ from dino2gtfs.transformers.base_transformer import (
     source_rows as _rows,
 )
 from dino2gtfs.transformers.trips import OMITTED_TYPES
+from dino2gtfs.transformers.field_mapping import FieldMapper, SourceLookup
 
 LOGGER = logging.getLogger(__name__)
 
@@ -117,6 +118,11 @@ class NoticesTransformer(TransformerBase):
         )
         if string_columns:
             _columns(database, "route", (*ROUTE_KEY, "LINE_CONSEC_NR"))
+        
+        self._lookup = SourceLookup(database)
+        self._mapper = FieldMapper(database, "notices", defaults, overrides, {
+            "notice": "notice", "notice_str": "notice_str", "trip": "trip", "route": "route",
+        })
 
         # Step 3: convert the notices
         notices = self._convert_notices(database, template)
@@ -135,7 +141,7 @@ class NoticesTransformer(TransformerBase):
         self.insert_with_configuration(
             database, "notices", NOTICE_FIELDS,
             ({"notice_id": identifier, "display_text": text} for identifier, text in notices.values()),
-            defaults, overrides,
+            {}, {},
         )
         self.insert_with_configuration(
             database, "trip_segments", SEGMENT_FIELDS,
@@ -167,11 +173,59 @@ class NoticesTransformer(TransformerBase):
         notices: dict[NoticeKey, tuple[str, str]] = {}
         contexts: dict[NoticeKey, str] = {}
         identifiers: dict[str, str] = {}
-        for rowid, row in _rows(database, "notice"):
+        records = list(_rows(database, "notice"))
+        last_rows = {
+            (row.get("VERSION"), _optional(row, "LINE_NR"), row.get("NOTICE")): row
+            for _, row in records
+        }
+       
+        related: dict[str, dict[tuple[object, ...], dict[str, object]]] = {"trip": {}, "notice_str": {}}
+        required = self._mapper.required_sources
+        for table, fields in (("trip", TRIP_NOTICES), ("notice_str", ("HINW_STR_CODE",))):
+            if not (table in required or "route" in required):
+                continue
+            
+            if not _columns(database, table, (), optional=True):
+                continue
+            
+            for _, source in _rows(database, table):
+                for field in fields:
+                    code = _optional(source, field)
+                    if code is None:
+                        continue
+                    
+                    specific = (source.get("VERSION"), _optional(source, "LINE_NR"), code)
+                    general = (source.get("VERSION"), None, code)
+                    target = specific if specific in last_rows else general
+                    if target in last_rows:
+                        related[table][target] = source
+        
+        for rowid, row in records:
             context = f"notice.din row {rowid}"
             key = (_required(row, "VERSION", context), _optional(row, "LINE_NR"), _required(row, "NOTICE", context))
             text = _optional(row, "NOTICE_TEXT")
+            source = last_rows[key]
+            notice_str = related["notice_str"].get(key)
+            trip = related["trip"].get(key)
+            route_source = notice_str or trip
+            route = self._lookup.last(
+                "route", {field: route_source.get(field) for field in ROUTE_KEY}
+            ) if route_source and "route" in required else None
+            values = self._mapper.apply({"display_text": text}, {
+                "notice": source, "notice_str": notice_str, "trip": trip, "route": route,
+            }, context)
+            
+            text = values["display_text"]
+            if text is not None and not isinstance(text, str):
+                raise InputError(f"{context}: display_text must be a string")
+            
+            if isinstance(text, str) and not text.strip():
+                text = None
+            
             if text is None:
+                if "display_text" in self._mapper.overrides:
+                    raise InputError(f"{context}: overrides.notices.display_text produced a blank required value")
+                
                 LOGGER.warning("%s", NOTICE_MISSING_TEXT.format(context=context, key=key))
                 continue
 
@@ -179,6 +233,7 @@ class NoticesTransformer(TransformerBase):
                 LOGGER.warning("%s", NOTICE_TRUNCATED.format(
                     context=context, key=key, length=len(text), maximum=MAXIMUM_TEXT_LENGTH
                 ))
+                
                 text = text[:MAXIMUM_TEXT_LENGTH]
 
             if key in notices:
@@ -206,6 +261,7 @@ class NoticesTransformer(TransformerBase):
 
         self._notices = {key: identifier for key, (identifier, _) in notices.items()}
         self._unresolved: set[NoticeKey] = set()
+        
         return notices
 
     def _notice(self, version: str, line: str, code: str, context: str) -> str | None:

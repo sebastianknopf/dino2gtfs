@@ -7,6 +7,7 @@ from typing import Any
 from dino2gtfs.domain.diagnostics import MISSING_SOURCE
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
 from dino2gtfs.transformers.base_transformer import TransformerBase, required_source_value as _required
+from dino2gtfs.transformers.field_mapping import FieldMapper
 
 LOGGER = logging.getLogger(__name__)
 
@@ -73,20 +74,26 @@ class AgencyTransformer(TransformerBase):
             raise InputError("operator.din requires OP_CODE and at least one public name column")
 
         self.validate_template_fields(template, {"operator": columns})
+        mapper = FieldMapper(database, "agency", defaults, overrides, {"operator": "operator"})
 
         # Step 3: merge operators by OP_CODE; the last operator.din entry wins
-        operators: dict[str, tuple[str, str, int]] = {}
+        operators: dict[str, tuple[str, str, int, dict[str, object]]] = {}
         mappings: dict[tuple[object, str], None] = {}
-        for rowid, *values in database.execute('SELECT rowid, * FROM "dino_operator"'):
+        for rowid, *values in database.execute('SELECT rowid, * FROM "dino_operator" ORDER BY rowid'):
             row = dict(zip(column_names, values))
             code = row["OP_CODE"]
             if not isinstance(code, str) or not code.strip():
                 raise InputError(f"operator.din row {rowid}: OP_CODE is required")
 
             name = next((row[column] for column in NAME_COLUMNS if isinstance(row.get(column), str) and row[column].strip()), None)
-            name = self.apply_configuration({"agency_name": name}, defaults, overrides)["agency_name"]
+            values = mapper.apply({"agency_name": name}, {"operator": row}, f"operator.din row {rowid}")
+            name = values["agency_name"]
             if not isinstance(name, str) or not name.strip():
                 raise InputError(f"operator.din row {rowid}: public operator name is required for {code!r}")
+            
+            for field in ("agency_url", "agency_timezone"):
+                if not isinstance(values.get(field), str) or not str(values[field]).strip():
+                    raise InputError(f"operator.din row {rowid}: {field} must be a non-empty string")
 
             identifier = self.render_id(template, {"operator": row}, f"operator.din row {rowid}")
             previous = operators.get(code)
@@ -97,7 +104,8 @@ class AgencyTransformer(TransformerBase):
                     rowid, name, previous[1], previous[2], code,
                 )
 
-            operators[code] = (identifier, name, rowid)
+            operators[code] = (identifier, name, rowid, values)
+            
             mappings[(row.get("VERSION"), code)] = None
 
         if not operators:
@@ -106,7 +114,7 @@ class AgencyTransformer(TransformerBase):
         # Step 4: reject ID collisions between the merged agencies
         existing_ids = {row[0] for row in database.execute("SELECT agency_id FROM gtfs_agency")}
         identifiers: dict[str, int] = {}
-        for identifier, _, rowid in operators.values():
+        for identifier, _, rowid, _ in operators.values():
             if identifier in existing_ids:
                 raise CollisionError(
                     f"operator.din row {rowid}: identity collision in gtfs_agency: {identifier!r} "
@@ -118,16 +126,17 @@ class AgencyTransformer(TransformerBase):
                     f"operator.din row {rowid}: identity collision in gtfs_agency: {identifier!r} "
                     f"(operator.din rows {identifiers[identifier]} and {rowid})"
                 )
+            
             identifiers[identifier] = rowid
 
         # Step 5: write agencies and the operator mapping table
         self.insert_with_configuration(
-            database, "agency", GTFS_FIELDS,
+            database, "agency", tuple(dict.fromkeys((*GTFS_FIELDS, *defaults, *overrides))),
             (
-                {"agency_id": identifier, "agency_name": name}
-                for identifier, name, _ in operators.values()
+                {**values, "agency_id": identifier}
+                for identifier, _, _, values in operators.values()
             ),
-            defaults, overrides,
+            {}, {},
         )
 
         database.executemany(

@@ -20,6 +20,7 @@ from dino2gtfs.transformers.base_transformer import (
     source_key as _source_key,
     source_rows as _rows,
 )
+from dino2gtfs.transformers.field_mapping import FieldMapper, SourceLookup
 
 LOGGER = logging.getLogger(__name__)
 
@@ -105,6 +106,11 @@ class RoutesTransformer(TransformerBase):
         columns = _columns(
             database, "line", (*LINE_KEY, "BRANCH_NR") if self._template is not None else LINE_KEY
         )
+        self._lookup = SourceLookup(database)
+        self._mapper = FieldMapper(database, "routes", self._defaults, self._overrides, {
+            "line": "line", "means_of_transport_desc": "means_of_transport_desc", "operator": "operator",
+        })
+        
         if self._template is not None:
             self.validate_template_fields(self._template, {"line": columns | {"OP_CODE"}}, ("route_type",))
 
@@ -121,8 +127,8 @@ class RoutesTransformer(TransformerBase):
 
         # Step 6: write routes and the line mapping table
         self.insert_with_configuration(
-            database, "routes", GTFS_FIELDS,
-            (values for _, values, _, _, _ in routes.values()), self._defaults, self._overrides,
+            database, "routes", tuple(dict.fromkeys((*GTFS_FIELDS, *self._defaults, *self._overrides))),
+            (values for _, values, _, _, _ in routes.values()), {}, {},
         )
         database.executemany(
             "INSERT INTO map_line_2_routes (VERSION, LINE_NR, STR_LINE_VAR, LINE_DIR_NR, gtfs_id) "
@@ -139,7 +145,9 @@ class RoutesTransformer(TransformerBase):
         self._defaults = self.configured_fields(database, settings, "routes", "defaults")
         self._overrides = self.configured_fields(database, settings, "routes", "overrides")
         for section, configured in (("defaults", self._defaults), ("overrides", self._overrides)):
-            if "route_type" in configured:
+            if "route_type" in configured and not (
+                isinstance(configured["route_type"], str) and "{" in configured["route_type"]
+            ):
                 _route_type(configured["route_type"], f"{section}.routes.route_type")
 
             for field in ("route_short_name", "route_long_name"):
@@ -223,15 +231,17 @@ class RoutesTransformer(TransformerBase):
     def _route_type_for(
         self, row: Row, version: str, context: str,
         modes: dict[str, int], transport_modes: dict[SourceKey, tuple[str | None, str]],
+        sources: Mapping[str, Mapping[str, object] | None],
     ) -> int:
         """Resolve MOT_NR to TMOT_NR and map it to a GTFS route_type."""
         mot = _optional(row, "MOT_NR")
         description = transport_modes.get((version, mot)) if mot is not None else None
         tmot = description[0] if description is not None else None
         mapped_type = modes.get(tmot) if tmot is not None else None
-        route_type = self.apply_configuration(
-            {"route_type": mapped_type}, self._defaults, self._overrides
+        route_type = self._mapper.apply(
+            {"route_type": mapped_type}, sources, context
         ).get("route_type")
+        
         if route_type is None:
             raise InputError(
                 f"{context}: no mapping.mode_of_transport entry for TMOT_NR {tmot!r} "
@@ -239,7 +249,7 @@ class RoutesTransformer(TransformerBase):
                 "and no defaults.routes.route_type or overrides.routes.route_type"
             )
 
-        return route_type
+        return _route_type(route_type, f"{context}: route_type")
 
     # -- merging -------------------------------------------------------------------------------
 
@@ -256,19 +266,35 @@ class RoutesTransformer(TransformerBase):
         for rowid, row in _rows(database, "line"):
             context = f"line.din row {rowid}"
             key = _source_key(row, LINE_KEY, context)
+            sources = {
+                "line": row,
+                "means_of_transport_desc": self._lookup.last(
+                    "means_of_transport_desc", {"VERSION": key[0], "MOT_NR": row.get("MOT_NR")}
+                ) if "means_of_transport_desc" in self._mapper.required_sources else None,
+                "operator": (
+                    self._lookup.last("operator", {"VERSION": key[0], "OP_CODE": row.get("OP_CODE")})
+                    if "operator" in self._mapper.required_sources else None
+                ),
+            }
 
             # Resolve agency and route type
             agency_id = self._agency_for(row, key[0], context, known_agencies)
-            route_type = self._route_type_for(row, key[0], context, modes, transport_modes)
+            route_type = self._route_type_for(row, key[0], context, modes, transport_modes, sources)
 
             # Resolve the route name, falling back to the configured default
             virtual = {"route_type": str(route_type)}
             name = _optional(row, "LINE_NAME")
+            values = self._mapper.apply({
+                "agency_id": agency_id, "route_short_name": name, "route_long_name": None,
+                "route_type": route_type,
+            }, sources, context)
+            
             if name is None:
-                default_name = self._defaults.get("route_short_name")
-                if not isinstance(default_name, str) or not default_name.strip():
+                configured_name = values.get("route_short_name") or values.get("route_long_name")
+                if not isinstance(configured_name, str) or not configured_name.strip():
                     raise InputError(ROUTE_NAME_REQUIRED.format(context=context, name=source_name(row, "LINE_NR")))
-                virtual["route_short_name"] = default_name
+                
+                virtual["route_short_name"] = configured_name
 
             # Determine merge identity and GTFS route ID
             global_id = _optional(row, "GLOBAL_ID")
@@ -287,6 +313,7 @@ class RoutesTransformer(TransformerBase):
                             context=context, global_id=global_id, previous_context=previous_global[1],
                             previous_name=previous_global[2], name=source_name(row, "LINE_NAME", "LINE_NR"),
                         ))
+                    
                     global_ids.setdefault(global_id, (identity, context, source_name(row, "LINE_NAME", "LINE_NR")))
 
                 assert self._template is not None
@@ -294,11 +321,7 @@ class RoutesTransformer(TransformerBase):
                     self._template, {"line": row}, context, virtual, optional_fields=(("line", "OP_CODE"),)
                 )
 
-            values = self.apply_configuration({
-                "route_id": identifier, "agency_id": agency_id,
-                "route_short_name": name, "route_long_name": None,
-                "route_type": route_type,
-            }, self._defaults, self._overrides)
+            values["route_id"] = identifier
 
             # Register the line; the last line of a merged route wins
             if key in mappings and mappings[key][0] != identity:

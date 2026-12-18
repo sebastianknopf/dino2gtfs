@@ -15,6 +15,10 @@ from dino2gtfs.transformers.intf_transformer import Transformer
 Row = dict[str, object]
 SourceKey = tuple[str, ...]
 
+MAPPABLE_ENTITIES = {"agency", "stops", "routes", "trips", "notices", "stop_times"}
+MAPPABLE_STOP_TIME_FIELDS = {"timepoint"}
+NON_KEY_ID_FIELDS = {"direction_id"}
+
 
 def source_columns(
     database: sqlite3.Connection, table: str, required: tuple[str, ...], optional: bool = False
@@ -34,7 +38,7 @@ def source_columns(
 
 
 def source_rows(database: sqlite3.Connection, table: str) -> Iterator[tuple[int, Row]]:
-    cursor = database.execute(f'SELECT rowid, * FROM "dino_{table}"')
+    cursor = database.execute(f'SELECT rowid, * FROM "dino_{table}" ORDER BY rowid')
     names = [column[0].upper() for column in cursor.description[1:]]
     for rowid, *values in cursor:
         yield rowid, dict(zip(names, values))
@@ -104,16 +108,23 @@ class TransformerBase(Transformer, ABC):
             exists = database.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
             ).fetchone()
+            
             if not exists:
                 raise ConfigurationError(f"unknown GTFS entity in {section}: {name}")
+
+            if name not in MAPPABLE_ENTITIES:
+                raise ConfigurationError(f"unsupported GTFS entity in {section}: {name}")
             
             columns = {row[1] for row in database.execute("SELECT * FROM pragma_table_info(?)", (table,))}
             for field, value in values.items():
                 if not isinstance(field, str) or field not in columns:
                     raise ConfigurationError(f"unknown GTFS field in {section}.{name}: {field!r}")
                 
-                if field == "id" or field.endswith("_id") or field == "parent_station":
+                if (field == "id" or field.endswith("_id") or field == "parent_station") and field not in NON_KEY_ID_FIELDS:
                     raise ConfigurationError(f"id field {section}.{name}.{field} is not allowed; configure ids instead")
+
+                if name == "stop_times" and field not in MAPPABLE_STOP_TIME_FIELDS:
+                    raise ConfigurationError(f"unsupported GTFS field in {section}.{name}: {field}")
                 
                 if value is not None and not isinstance(value, (str, int, float)):
                     raise ConfigurationError(f"{section}.{name}.{field} must be a scalar SQLite value")
