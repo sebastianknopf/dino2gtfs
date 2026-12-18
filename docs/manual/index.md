@@ -8,15 +8,16 @@ dino2gtfs convert --profile dino212_default --config config/default.yaml --input
 
 Use `dino2gtfs profiles` to list profiles. Add `--database output/database.db3` to keep the staging database for inspection; an existing file at that path is replaced.
 
-The default profile currently converts agencies only. Other GTFS tables are exported empty, so the resulting feed is not a complete, validated timetable.
+The default profile converts agencies, stops, routes, calendars, trips and stop times. It can also generate shapes, transfers and notices when enabled.
 
 ## Configuration
 
 - Set `defaults.<entity>.<column>` for fallback values, using the exact GTFS table and column names. Defaults apply only when the transformed value is absent, `null`, empty or whitespace-only. Numeric zero and `false` are valid values and are preserved.
 - Set `overrides.<entity>.<column>` to force a value, including `null` for optional fields. Precedence is **overrides > source/mapped values > defaults**. Move existing defaults to `overrides` if they must continue replacing source values. Required-field and structural validation still applies.
-- Both sections use the same schema validation: unknown entities or fields are errors, and ID columns (`id`, names ending in `_id`, and `parent_station`) cannot be configured; use `ids` separately. Values may be strings, numbers, booleans or `null`, subject to entity-specific validation.
+- Both sections use the same schema validation: unknown or unsupported entities and fields are errors. ID columns and `parent_station` cannot be configured; `direction_id` is an allowed non-ID field. Values may be strings, numbers, booleans or `null`, subject to entity-specific validation.
 - The sample agency name and URL are examples; replace them with authoritative values before producing a feed.
 - [GTFS ID Templates](ids.md): configure identifiers and use the fingerprint placeholder.
+- [GTFS Field Mapping](mapping.md): configure defaults and overrides using DINO context.
 
 For example:
 
