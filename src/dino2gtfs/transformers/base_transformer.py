@@ -15,7 +15,7 @@ from dino2gtfs.transformers.intf_transformer import Transformer
 Row = dict[str, object]
 SourceKey = tuple[str, ...]
 
-MAPPABLE_ENTITIES = {"agency", "stops", "routes", "trips", "notices", "stop_times"}
+MAPPABLE_ENTITIES = {"agency", "stops", "routes", "trips", "notices", "stop_times", "areas"}
 MAPPABLE_STOP_TIME_FIELDS = {"timepoint"}
 NON_KEY_ID_FIELDS = {"direction_id"}
 
@@ -120,7 +120,10 @@ class TransformerBase(Transformer, ABC):
                 if not isinstance(field, str) or field not in columns:
                     raise ConfigurationError(f"unknown GTFS field in {section}.{name}: {field!r}")
                 
-                if (field == "id" or field.endswith("_id") or field == "parent_station") and field not in NON_KEY_ID_FIELDS:
+                if ((field == "id" or field.endswith("_id") or field == "parent_station")
+                        and field not in NON_KEY_ID_FIELDS
+                        and (name, field) != ("stops", "zone_id")):
+                    
                     raise ConfigurationError(f"id field {section}.{name}.{field} is not allowed; configure ids instead")
 
                 if name == "stop_times" and field not in MAPPABLE_STOP_TIME_FIELDS:

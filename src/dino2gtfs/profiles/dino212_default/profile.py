@@ -11,6 +11,7 @@ from dino2gtfs.profiles.base_profile import ProfileBase
 from dino2gtfs.transformers.agency import AgencyTransformer
 from dino2gtfs.transformers.base_transformer import TransformerBase
 from dino2gtfs.transformers.calendar import CalendarTransformer
+from dino2gtfs.transformers.fares import FaresTransformer
 from dino2gtfs.transformers.notices import NoticesTransformer
 from dino2gtfs.transformers.routes import RoutesTransformer
 from dino2gtfs.transformers.shapes import ShapesTransformer
@@ -29,6 +30,7 @@ class Dino212Profile(ProfileBase):
         StopsTransformer,
         ShapesTransformer,
         RoutesTransformer,
+        FaresTransformer,
         CalendarTransformer,
         TripsTransformer,
         TransfersTransformer,

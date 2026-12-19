@@ -56,6 +56,9 @@ ids:
   notices:
     mode: template
     template: "notice:{gtfs.canonical}"
+  areas:
+    mode: template
+    template: "area:{gtfs.canonical}"
   trip_segments:
     mode: template
     template: "segment:{gtfs.canonical}"
@@ -63,8 +66,11 @@ options:
   max_connection_waiting_time_minutes: 10
   extract_platform_codes: false
   extract_incomplete_shapes: false
+  extract_fares_v1: true
+  extract_fares_v2: true
 features:
   shapes: true
   headsigns: true
   transfers: true
   notices: true
+  fares: true

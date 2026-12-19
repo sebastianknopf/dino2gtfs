@@ -89,7 +89,7 @@ The templates below are **configurable defaults**. Where a DINO source relation 
 | `transfers.txt` | Composite GTFS transfer identity | Not documented | `transfer:{gtfs.from_stop_id}:{gtfs.to_stop_id}:{gtfs.from_trip_id}:{gtfs.to_trip_id}:{gtfs.transfer_type}`; source `stop_footpath` and `connection` / `interchange` keys |
 | `pathways.txt` | `pathway_id` | Not documented | `pathway:{stop_footpath.VERSION}:{stop_footpath.ORIG_STOP_NR}:{stop_footpath.ORIG_STOP_AREA_NR}:{stop_footpath.DEST_STOP_NR}:{stop_footpath.DEST_STOP_AREA_NR}:{gtfs.row_hash}`; only if GTFS endpoints valid |
 | `levels.txt` | `level_id` | Not documented | `level:{stop_area.VERSION}:{stop_area.STOP_NR}:{stop_area.STOP_AREA_LEVEL}`; conditional on verified physical-floor semantics |
-| `areas.txt` | `area_id` | Not documented | `farearea:{fare_zone.VERSION}:{fare_zone.FARE_ZONE_NR}` |
+| `areas.txt` | `area_id` | Not documented | `area:{fare_zone.VERSION}:{fare_zone.FARE_ZONE_NR}` |
 | `stop_areas.txt` | (`area_id`,`stop_id`) | Not documented | `{gtfs.area_id}:{gtfs.stop_id}`; source `stop.FARE_ZONE1_NR` … `FARE_ZONE6_NR` and verified zone memberships |
 | `networks.txt` | `network_id` | Not applicable, excluded | No output |
 | `route_networks.txt` | (`route_id`,`network_id`) | Not applicable, excluded | No output |
