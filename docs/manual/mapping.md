@@ -15,7 +15,7 @@ Both sections accept strings, numbers, booleans and `null`. Template source name
 
 If a referenced row or value is missing or blank, the **entire template** resolves to `null`, even if it also contains literal text. An unknown source or a missing referenced column in an available source table is an error. When multiple related rows match, the last imported matching row is used; see the context notes below for entity-specific selection.
 
-ID and reference fields are not mappable through `defaults` or `overrides`; configure identifiers separately. `direction_id` is an enum, not a protected ID. Other GTFS entities are not accepted in these sections.
+ID and reference fields are not mappable through `defaults` or `overrides`; configure identifiers separately. Area IDs are configured only through `ids.areas`. `stops.zone_id` and `direction_id` are exceptions. Other GTFS entities are not accepted in these sections.
 
 ## Implementation Defaults
 
@@ -31,6 +31,7 @@ The following values describe the transformer behavior **without a configured fi
 | `stops` | `location_type` | `1` for stations and `0` for boarding stops. |
 | `stops` | `stop_access` | For boarding stops, `0` when `STREET_ACCESS` is zero, `1` when positive, or `null` when blank or absent; negative or non-integer values are errors. Stations use `null`. |
 | `stops` | `platform_code` | `null` without a mapping, even if extraction is enabled. |
+| `stops` | `zone_id` | When fares v1 is enabled, `stop.FARE_ZONE1_NR`, or `null` when blank or absent. |
 | `routes` | `route_short_name`, `route_long_name` | Short name from `line.LINE_NAME`; long name is `null`. At least one name must be present after mapping. |
 | `routes` | `route_type` | Resolve `line.MOT_NR` through `means_of_transport_desc.TMOT_NR` and `mapping.mode_of_transport`; if unresolved, a configured default or override is required. |
 | `trips` | `trip_headsign` | When headsigns are enabled, use the destination text at the first passenger stop, then the last stop's name; otherwise `null`. |
@@ -39,6 +40,7 @@ The following values describe the transformer behavior **without a configured fi
 | `trips` | `bikes_allowed` | DINO `BIKE_ALLOWED` values `0` and `1` become GTFS `2` and `1`, respectively; other or missing values become `0`. |
 | `stop_times` | `timepoint` | `null`. |
 | `notices` | `display_text` | `notice.NOTICE_TEXT`; a blank notice is skipped with a warning, and text over 250 characters is truncated. |
+| `areas` | `area_name` | `fare_zone.FARE_ZONE_LONG_NAME`, or `null` when blank or absent. |
 
 The sample configuration supplies agency timezone `Europe/Berlin`, language `de`, URL `https://example.org`, email `example@example.org`, and `cemv_support: 0`; route type `3` and `cemv_support: 0`; platform code `{stop_place.STOPPING_POINT_SHORTNAME}`; and stop-time `timepoint: 1` as defaults. It also overrides `trip_headsign` with `{vehicle_destination_text.VDT_TEXT_FRONT1}`. Platform-code extraction is disabled in that sample, so its template has no effect until enabled. The sample URL and email are placeholders, not authoritative operator information.
 
@@ -66,7 +68,7 @@ The route description is filled only when missing. Each trip's short name is rep
 
 ### `stops`
 
-- **Fields:** `stop_code`, `stop_name`, `tts_stop_name`, `stop_desc`, `stop_lat`, `stop_lon`, `stop_url`, `location_type`, `stop_timezone`, `wheelchair_boarding`, `platform_code`, `stop_access`.
+- **Fields:** `stop_code`, `stop_name`, `tts_stop_name`, `stop_desc`, `stop_lat`, `stop_lon`, `zone_id`, `stop_url`, `location_type`, `stop_timezone`, `wheelchair_boarding`, `platform_code`, `stop_access`.
 - **DINO Context:**
   - `stop`: the station row; for a boarding stop, its associated parent station row.
   - `stop_point` and `stop_place`: the same boarding-point row. Neither is available for a station.
@@ -74,6 +76,8 @@ The route description is filled only when missing. Each trip's short name is rep
   - `coordsys`: the last coordinate-system row for the source version.
 
 For merged stops, the mapping context uses the last station or boarding-point source record; the boarding point's parent station follows the transformer's station selection. `platform_code` is suppressed unless `options.extract_platform_codes` is `true`, even when configured. Coordinate defaults apply after point, area and station coordinates have been considered, before the zero-coordinate fallback.
+
+`zone_id` is populated only when both `features.fares` and `options.extract_fares_v1` are `true`, even if a default or override is configured. Its implemented value comes from `stop.FARE_ZONE1_NR`; configured defaults and overrides use the same DINO context and precedence described above.
 
 ### `routes`
 
@@ -99,6 +103,12 @@ Route inspection checks the raw `LINE_NAME`, so it reports a missing source name
   - `vehicle_destination_text`: the destination referenced by the last matching `trip_vdt` row, using the line's branch when available and otherwise a branchless destination.
 
 When `features.headsigns` is `false`, `trip_headsign` is suppressed even if configured.
+
+### `areas`
+
+- **Field:** `area_name`.
+- **DINO Context:** 
+    - `fare_zone`: the last eligible row for the merged fare-zone number.
 
 ### `stop_times`
 

@@ -81,6 +81,18 @@ class StopsTransformer(TransformerBase):
             "(VERSION TEXT, STOP_ID TEXT, STOP_AREA_ID TEXT, STOPPING_POINT_NR TEXT, gtfs_id TEXT)"
         )
 
+        features, options = settings.get("features"), settings.get("options")
+        self._capture_fare_sources = (
+            isinstance(features, Mapping) and features.get("fares") is True
+            and isinstance(options, Mapping) and options.get("extract_fares_v1") is True
+        )
+
+        if self._capture_fare_sources:
+            # Preserve the selected DINO rows for v1 zone mappings after stops are merged.
+            database.execute(
+                "CREATE TEMP TABLE map_stop_field_sources (gtfs_id TEXT, stop_rowid INTEGER, stop_point_rowid INTEGER)"
+            )
+
     def fingerprint_components(
         self, sources: Mapping[str, Mapping[str, object]], context: str
     ) -> tuple[str, ...]:
@@ -121,6 +133,9 @@ class StopsTransformer(TransformerBase):
             "stop_area": "stop_area", "coordsys": "coordsys",
         })
         self._existing_ids = {row[0] for row in database.execute("SELECT stop_id FROM gtfs_stops")}
+        
+        self._source_rowids: dict[int, int] = {}
+        self._field_sources: list[tuple[str, int, int | None]] = []
         self._results: dict[str, tuple[Row, str]] = {}
         self._global_stations: dict[str, tuple[str, str]] = {}
 
@@ -158,6 +173,12 @@ class StopsTransformer(TransformerBase):
             "(VERSION, STOP_ID, STOP_AREA_ID, STOPPING_POINT_NR, gtfs_id) VALUES (?, ?, ?, ?, ?)",
             ((*key, identifier) for key, identifier in point_mappings),
         )
+        
+        if self._capture_fare_sources:
+            database.executemany(
+                "INSERT INTO map_stop_field_sources (gtfs_id, stop_rowid, stop_point_rowid) VALUES (?, ?, ?)",
+                self._field_sources,
+            )
 
         LOGGER.info("transformed %d DINO stations and boarding stops", len(self._results))
 
@@ -167,6 +188,9 @@ class StopsTransformer(TransformerBase):
         """Load defaults, overrides, ID mode and ID template."""
         self._defaults = self.configured_fields(database, settings, "stops", "defaults")
         self._overrides = self.configured_fields(database, settings, "stops", "overrides")
+        self._defaults.pop("zone_id", None)
+        self._overrides.pop("zone_id", None)
+        
         options = settings.get("options", {})
         if not isinstance(options, Mapping):
             raise ConfigurationError("options must be a mapping")
@@ -315,6 +339,13 @@ class StopsTransformer(TransformerBase):
             )
 
         self._results[identifier] = (values, context)
+        if self._capture_fare_sources:
+            stop = sources["stop"]
+            assert stop is not None
+            point = sources.get("stop_point")
+            self._field_sources.append((
+                identifier, self._source_rowids[id(stop)], self._source_rowids[id(point)] if point is not None else None,
+            ))
 
     def _mapping_sources(self, stop: Row, point: Row | None = None) -> dict[str, Row | None]:
         origin = point or stop
@@ -339,6 +370,9 @@ class StopsTransformer(TransformerBase):
         """Group source rows by STOP_NR (template mode) or GLOBAL_ID (global mode)."""
         groups: dict[str, list[StopRecord]] = {}
         for rowid, row in _rows(database, table):
+            if self._capture_fare_sources:
+                self._source_rowids[id(row)] = rowid
+            
             context = f"{table}.din row {rowid}"
             key = _source_key(row, key_fields, context)
             identity = _required(row, "GLOBAL_ID", context) if self._mode == "global" else key[1]
@@ -418,6 +452,9 @@ class StopsTransformer(TransformerBase):
         groups: dict[str, list[PointRecord]] = {}
         references: set[StopReference] | None = None
         for rowid, row in _rows(database, "stop_point"):
+            if self._capture_fare_sources:
+                self._source_rowids[id(row)] = rowid
+            
             context = f"stop_point.din row {rowid}"
             key = _source_key(row, POINT_KEY, context)
             station = stations.get((key[0], key[1]), station_by_number.get(key[1]))

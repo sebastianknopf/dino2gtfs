@@ -154,6 +154,13 @@ class FaresTransformer(TransformerBase):
             "INSERT INTO map_fare_zone_2_areas (VERSION, FARE_ZONE_NR, gtfs_id) VALUES (?, ?, ?)",
             ((version, number, areas[number][0]["area_id"]) for version, number in sorted(source_areas)),
         )
+        
+        area_ids = {
+            (version, number): identifier
+            for version, number, identifier in database.execute(
+                "SELECT VERSION, FARE_ZONE_NR, gtfs_id FROM map_fare_zone_2_areas"
+            )
+        }
 
         stations: dict[tuple[str, str], set[str]] = {}
         for version, number, identifier in database.execute(
@@ -172,15 +179,15 @@ class FaresTransformer(TransformerBase):
                 if zone is None:
                     continue
                 
-                if (version, zone) not in source_areas:
+                area_id = area_ids.get((version, zone))
+                if area_id is None:
                     if (version, zone) not in missing:
                         LOGGER.warning("%s: no eligible fare zone for VERSION %r, FARE_ZONE_NR %r",
                                        context, version, zone)
                         missing.add((version, zone))
+                    
                     continue
                 
-                area_id = areas[zone][0]["area_id"]
-                assert isinstance(area_id, str)
                 for station_id in stations.get((version, number), set()):
                     memberships.add((area_id, station_id))
                     mappings.add((version, number, zone, area_id, station_id))
