@@ -49,11 +49,11 @@ Shapes are created only when every link in the route has geometry. Routes with a
 
 ## Fares
 
-The sample configuration enables `features.fares` and both fare extraction options. Set either option to `false` to disable that version, or set `features.fares: false` to disable both.
+The sample configuration enables `features.fares` but disables fares v1 and v2 extraction. Set `features.fares: false` to disable all fare and ticketing extraction.
 
 - `options.extract_fares_v1` populates `stops.zone_id` from `stop.FARE_ZONE1_NR`. Defaults and overrides can customize the field; an absent or blank source stays `null` without a configured fallback.
 - `options.extract_fares_v2` generates areas and station memberships. Set the required `ids.areas` template to configure area IDs; `defaults` and `overrides` cannot configure `area_id`.
-- `options.extract_ticketing_deep_links` generates ticketing links from DINO line attributes and assigns them to routes. It is enabled in the sample configuration. URL defaults and overrides are described in [GTFS Field Mapping](mapping.md#ticketing_deep_links).
+- `options.extract_ticketing_deep_links` generates ticketing links from DINO line attributes, assigns them to routes and applies stop exclusions. It is enabled in the sample configuration. URL defaults and overrides are described in [GTFS Field Mapping](mapping.md#ticketing_deep_links).
 
 When `features.fares` and `options.extract_ticketing_deep_links` are both `true`, lines with at least one recognized attribute are eligible. Attribute names are case-sensitive and configurable:
 
@@ -66,5 +66,7 @@ When `features.fares` and `options.extract_ticketing_deep_links` are both `true`
 Each name must be a non-empty string. The same source attribute can be used for multiple fields. The last row for each attribute wins. Defaults and overrides apply before URL combinations are deduplicated; a combination with only blank or null URLs is skipped with a warning. A missing `line_attribute.din` produces no links.
 
 IDs are generated as `link:1`, `link:2`, and so on in line import order; they cannot be configured. If several lines map to the same route with different combinations, the last attributed line wins and a warning is logged. Lines without recognized attributes do not receive links, even when URL defaults are configured.
+
+For ticketing stop exclusions, `options.ticketing_deep_link_exclude_stop_attribute_name` defaults to `GtfsExcludeStopFromTicketing`. When a matching `stop_attribute.din` row has `ATT_VALUE` equal to `1`, all stop times at the mapped GTFS station and its direct children receive `ticketing_type: 1` (unavailable). Other stop times remain empty. A missing `stop_attribute.din` produces no exclusions.
 
 The exporter may include empty GTFS files even when extraction is disabled. See [GTFS Field Mapping](mapping.md#areas) for area context, ID examples and membership rules.
