@@ -7,11 +7,13 @@ from dino2gtfs.infrastructure.sqlite import temporary_database
 
 
 TABLE_FIELDS = {
-    "agency": "agency_id agency_name agency_url agency_timezone agency_lang agency_phone agency_fare_url agency_email cemv_support",
+    "agency": "agency_id agency_name agency_url agency_timezone agency_lang agency_phone agency_fare_url agency_email cemv_support ticketing_deep_link_id",
     "stops": "stop_id stop_code stop_name tts_stop_name stop_desc stop_lat stop_lon zone_id stop_url location_type parent_station stop_timezone wheelchair_boarding level_id platform_code stop_access",
-    "routes": "route_id agency_id route_short_name route_long_name route_desc route_type route_url route_color route_text_color route_sort_order continuous_pickup continuous_drop_off network_id cemv_support",
-    "trips": "route_id service_id trip_id trip_headsign trip_short_name direction_id block_id shape_id wheelchair_accessible bikes_allowed cars_allowed safe_duration_factor safe_duration_offset",
-    "stop_times": "trip_id arrival_time departure_time stop_id location_group_id location_id stop_sequence stop_headsign start_pickup_drop_off_window end_pickup_drop_off_window pickup_type drop_off_type continuous_pickup continuous_drop_off shape_dist_traveled timepoint pickup_booking_rule_id drop_off_booking_rule_id",
+    "routes": "route_id agency_id route_short_name route_long_name route_desc route_type route_url route_color route_text_color route_sort_order continuous_pickup continuous_drop_off network_id cemv_support ticketing_deep_link_id",
+    "trips": "route_id service_id trip_id trip_headsign trip_short_name direction_id block_id shape_id wheelchair_accessible bikes_allowed cars_allowed safe_duration_factor safe_duration_offset ticketing_trip_id ticketing_type",
+    "stop_times": "trip_id arrival_time departure_time stop_id location_group_id location_id stop_sequence stop_headsign start_pickup_drop_off_window end_pickup_drop_off_window pickup_type drop_off_type continuous_pickup continuous_drop_off shape_dist_traveled timepoint pickup_booking_rule_id drop_off_booking_rule_id ticketing_stop_time_id ticketing_type",
+    "ticketing_deep_links": "ticketing_deep_link_id web_url android_intent_uri ios_universal_link_url",
+    "ticketing_identifiers": "ticketing_stop_id stop_id agency_id",
     "calendar": "service_id monday tuesday wednesday thursday friday saturday sunday start_date end_date",
     "calendar_dates": "service_id date exception_type",
     "fare_attributes": "fare_id price currency_type payment_method transfers agency_id transfer_duration",
@@ -83,3 +85,14 @@ def test_optional_keys_decimal_values_and_geojson():
         properties, geometry = db.execute("SELECT properties, geometry FROM gtfs_locations").fetchone()
         assert json.loads(properties)["stop_name"] == "Zone"
         assert json.loads(geometry)["type"] == "Polygon"
+
+
+def test_ticketing_extension_required_fields_and_nullable_options():
+    with temporary_database() as db:
+        db.execute("INSERT INTO gtfs_ticketing_deep_links (ticketing_deep_link_id) VALUES ('link')")
+        db.execute("INSERT INTO gtfs_ticketing_identifiers VALUES ('ticket-stop', 'stop', 'agency')")
+        assert db.execute("SELECT * FROM gtfs_ticketing_deep_links").fetchone() == ("link", None, None, None)
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO gtfs_ticketing_deep_links (web_url) VALUES ('https://example.org')")
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO gtfs_ticketing_identifiers (stop_id, agency_id) VALUES ('stop', 'agency')")

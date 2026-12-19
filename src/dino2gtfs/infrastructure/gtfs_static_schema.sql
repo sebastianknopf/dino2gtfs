@@ -1,5 +1,6 @@
 -- GTFS Schedule reference revised 2026-04-27; notices proposal PR #638
 -- at 57663a31114cc494e4eee8742713585a3b4b6a75.
+-- Includes the Google Transit ticketing extension.
 -- Optional or conditionally required values are nullable. Times and dates
 -- remain text, including times beyond 24:00:00. Currency amounts use text.
 -- No GTFS indexes or foreign keys are created.
@@ -13,7 +14,8 @@ CREATE TABLE gtfs_agency (
     agency_phone TEXT,
     agency_fare_url TEXT,
     agency_email TEXT,
-    cemv_support INTEGER
+    cemv_support INTEGER,
+    ticketing_deep_link_id TEXT
 );
 
 CREATE TABLE gtfs_levels (
@@ -55,7 +57,8 @@ CREATE TABLE gtfs_routes (
     continuous_pickup INTEGER,
     continuous_drop_off INTEGER,
     network_id TEXT,
-    cemv_support INTEGER
+    cemv_support INTEGER,
+    ticketing_deep_link_id TEXT
 );
 
 CREATE TABLE gtfs_calendar (
@@ -98,7 +101,9 @@ CREATE TABLE gtfs_trips (
     bikes_allowed INTEGER,
     cars_allowed INTEGER,
     safe_duration_factor REAL,
-    safe_duration_offset REAL
+    safe_duration_offset REAL,
+    ticketing_trip_id TEXT,
+    ticketing_type INTEGER
 );
 
 CREATE TABLE gtfs_location_groups (
@@ -150,7 +155,22 @@ CREATE TABLE gtfs_stop_times (
     shape_dist_traveled REAL,
     timepoint INTEGER,
     pickup_booking_rule_id TEXT,
-    drop_off_booking_rule_id TEXT
+    drop_off_booking_rule_id TEXT,
+    ticketing_stop_time_id TEXT,
+    ticketing_type INTEGER
+);
+
+CREATE TABLE gtfs_ticketing_deep_links (
+    ticketing_deep_link_id TEXT NOT NULL,
+    web_url TEXT,
+    android_intent_uri TEXT,
+    ios_universal_link_url TEXT
+);
+
+CREATE TABLE gtfs_ticketing_identifiers (
+    ticketing_stop_id TEXT NOT NULL,
+    stop_id TEXT NOT NULL,
+    agency_id TEXT NOT NULL
 );
 
 CREATE TABLE gtfs_fare_attributes (

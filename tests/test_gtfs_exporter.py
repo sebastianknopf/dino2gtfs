@@ -17,6 +17,47 @@ def _csv(archive, name):
     return list(csv.DictReader(io.StringIO(archive.read(name).decode("utf-8"), newline="")))
 
 
+def test_exports_ticketing_extension(tmp_path):
+    destination = tmp_path / "feed.zip"
+    with temporary_database() as db:
+        db.execute(
+            "INSERT INTO gtfs_ticketing_deep_links (ticketing_deep_link_id, web_url) "
+            "VALUES ('link', 'https://example.org/tickets')"
+        )
+        db.execute("INSERT INTO gtfs_ticketing_identifiers VALUES ('ticket-stop', 'stop', 'agency')")
+        db.execute(
+            "INSERT INTO gtfs_agency (agency_id, agency_name, agency_url, agency_timezone, ticketing_deep_link_id) "
+            "VALUES ('agency', 'Agency', 'https://example.org', 'UTC', 'link')"
+        )
+        db.execute(
+            "INSERT INTO gtfs_routes (route_id, route_type, ticketing_deep_link_id) VALUES ('route', 3, 'link')"
+        )
+        db.execute(
+            "INSERT INTO gtfs_trips (route_id, service_id, trip_id, ticketing_trip_id, ticketing_type) "
+            "VALUES ('route', 'service', 'trip', 'ticket-trip', 1)"
+        )
+        db.execute(
+            "INSERT INTO gtfs_stop_times (trip_id, stop_sequence, ticketing_stop_time_id, ticketing_type) "
+            "VALUES ('trip', 1, 'ticket-stop-time', 0)"
+        )
+        GtfsExporter().export_archive(db, destination, {})
+
+    with ZipFile(destination) as archive:
+        assert _csv(archive, "ticketing_deep_links.txt") == [{
+            "ticketing_deep_link_id": "link", "web_url": "https://example.org/tickets",
+            "android_intent_uri": "", "ios_universal_link_url": "",
+        }]
+        assert _csv(archive, "ticketing_identifiers.txt") == [{
+            "ticketing_stop_id": "ticket-stop", "stop_id": "stop", "agency_id": "agency",
+        }]
+        assert _csv(archive, "agency.txt")[0]["ticketing_deep_link_id"] == "link"
+        assert _csv(archive, "routes.txt")[0]["ticketing_deep_link_id"] == "link"
+        assert _csv(archive, "trips.txt")[0]["ticketing_trip_id"] == "ticket-trip"
+        assert _csv(archive, "trips.txt")[0]["ticketing_type"] == "1"
+        assert _csv(archive, "stop_times.txt")[0]["ticketing_stop_time_id"] == "ticket-stop-time"
+        assert _csv(archive, "stop_times.txt")[0]["ticketing_type"] == "0"
+
+
 def test_exports_all_tables_and_streams_gtfs_values(tmp_path, caplog):
     destination = tmp_path / "feed.zip"
     with temporary_database() as db:
