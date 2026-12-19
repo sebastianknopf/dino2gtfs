@@ -30,6 +30,14 @@ ROUTE_GLOBAL_NAME_DIFFERS: Final[str] = (
     "{context}: LINE_NAME {name!r} differs from {previous_name!r} in {previous_context} "
     "for GLOBAL_ID {global_id!r}; using the last line.din entry"
 )
+MISSING_FARE_ZONE: Final[str] = (
+    "{context}: no fare zone assigned in FARE_ZONE1_NR through FARE_ZONE6_NR "
+    "(stop {name!r}, VERSION {version!r}, STOP_NR {stop_number!r})"
+)
+MISSING_TICKETING_ATTRIBUTES: Final[str] = (
+    "{context}: missing ticketing attributes {missing} "
+    "(line {name!r}, VERSION {version!r}, LINE_NR {line_number!r})"
+)
 
 # errors
 MISSING_SOURCE: Final[str] = "{table}.din: missing DINO source file"

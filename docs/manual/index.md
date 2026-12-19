@@ -65,6 +65,8 @@ When `features.fares` and `options.extract_ticketing_deep_links` are both `true`
 
 Each name must be a non-empty string. The same source attribute can be used for multiple fields. The last row for each attribute wins. Defaults and overrides apply before URL combinations are deduplicated; a combination with only blank or null URLs is skipped with a warning. A missing `line_attribute.din` produces no links.
 
+When fares are enabled, inspection warns about stops with no nonblank `FARE_ZONE1_NR` through `FARE_ZONE6_NR` if fares v1 or v2 extraction is enabled. With ticketing extraction enabled, inspection warns about incomplete configured ticketing attributes on a line and, if at least one line has a nonblank ticketing attribute, lines with none. These checks inspect raw DINO values before defaults or overrides; repeated line attributes use the last row.
+
 IDs are generated as `link:1`, `link:2`, and so on in line import order; they cannot be configured. If several lines map to the same route with different combinations, the last attributed line wins and a warning is logged. Lines without recognized attributes do not receive links, even when URL defaults are configured.
 
 For ticketing stop exclusions, `options.ticketing_deep_link_exclude_stop_attribute_name` defaults to `GtfsExcludeStopFromTicketing`. When a matching `stop_attribute.din` row has `ATT_VALUE` equal to `1`, all stop times at the mapped GTFS station and its direct children receive `ticketing_type: 1` (unavailable). Other stop times remain empty. A missing `stop_attribute.din` produces no exclusions.

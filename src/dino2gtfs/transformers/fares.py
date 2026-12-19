@@ -20,6 +20,17 @@ TICKETING_FIELDS = {
 LINE_KEY = ("VERSION", "LINE_NR", "STR_LINE_VAR", "LINE_DIR_NR")
 
 
+def ticketing_attribute_names(options: Mapping[str, Any]) -> dict[str, str]:
+    names = {}
+    for field, (option, default) in TICKETING_FIELDS.items():
+        name = options.get(option, default)
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigurationError(f"options.{option} must be a non-empty string")
+        names[field] = name
+    
+    return names
+
+
 class FaresTransformer(TransformerBase):
     """Populate GTFS fare fields when fare extraction is enabled."""
 
@@ -104,11 +115,7 @@ class FaresTransformer(TransformerBase):
         self, database: sqlite3.Connection, settings: Mapping[str, Any], options: Mapping[str, Any]
     ) -> None:
         attribute_fields: dict[str, list[str]] = {}
-        for field, (option, default) in TICKETING_FIELDS.items():
-            name = options.get(option, default)
-            if not isinstance(name, str) or not name.strip():
-                raise ConfigurationError(f"options.{option} must be a non-empty string")
-            
+        for field, name in ticketing_attribute_names(options).items():
             attribute_fields.setdefault(name, []).append(field)
 
         defaults = self.configured_fields(database, settings, "ticketing_deep_links", "defaults")

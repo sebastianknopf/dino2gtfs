@@ -1,4 +1,5 @@
 """DINO 2.1.2 profile."""
+from dino2gtfs.inspectors.fares import FaresInspector
 from dino2gtfs.inspectors.link_geometry import LinkGeometryInspector
 from dino2gtfs.inspectors.notice import NoticeInspector
 from dino2gtfs.inspectors.route import RouteInspector
@@ -43,5 +44,6 @@ class Dino212Profile(ProfileBase):
         RouteInspector,
         StopInspector,
         TripInspector,
+        FaresInspector,
         NoticeInspector,
     )
