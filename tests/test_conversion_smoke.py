@@ -140,6 +140,48 @@ def test_end_to_end_exports_fares_v2_areas_and_station_memberships(tmp_path):
     assert memberships == [{"area_id": "zone-12", "stop_id": "S1"}]
 
 
+def test_end_to_end_exports_ticketing_deep_links(tmp_path):
+    source = tmp_path / "input.zip"
+    destination = tmp_path / "output.zip"
+    config = global_config(tmp_path)
+    with config.open("a") as stream:
+        stream.write(
+            "features:\n  fares: true\n"
+            "options:\n  extract_ticketing_deep_links: true\n"
+            "  ticketing_deep_link_web_attribute_name: CustomWeb\n"
+            "  ticketing_deep_link_android_attribute_name: CustomAndroid\n"
+            "  ticketing_deep_link_ios_attribute_name: CustomIos\n"
+            "overrides:\n  ticketing_deep_links:\n    ios_universal_link_url: 'https://ios.example'\n"
+        )
+    with ZipFile(source, "w") as archive:
+        add_calendar(archive)
+        add_route_stops(archive)
+        archive.writestr("stop.din", "VERSION;STOP_NR;STOP_NAME;GLOBAL_ID\n1;1;Test;S1\n")
+        archive.writestr("operator.din", "VERSION;OP_CODE;OP_LONG_NAME\n1;1;Operator\n")
+        archive.writestr(
+            "line.din", "VERSION;LINE_NR;STR_LINE_VAR;LINE_DIR_NR;OP_CODE;LINE_NAME;GLOBAL_ID;BRANCH_NR\n"
+            "1;42;a;1;1;42;R;1\n"
+        )
+        archive.writestr(
+            "line_attribute.din", "VERSION;ATT_SHORT_NAME;ATT_VALUE;LINE_NR\n"
+            "1;CustomWeb;https://web.example;42\n"
+            "1;CustomAndroid;android://tickets;42\n"
+            "1;CustomIos;https://ignored.example;42\n"
+        )
+    assert main(["convert", "--profile", "dino212_default", "--config", str(config),
+                 "--input", str(source), "--output", str(destination)]) == 0
+    with ZipFile(destination) as archive:
+        with archive.open("ticketing_deep_links.txt") as stream:
+            links = list(csv.DictReader(io.TextIOWrapper(stream, encoding="utf-8-sig", newline="")))
+        with archive.open("routes.txt") as stream:
+            routes = list(csv.DictReader(io.TextIOWrapper(stream, encoding="utf-8-sig", newline="")))
+    assert links == [{
+        "ticketing_deep_link_id": "link:1", "web_url": "https://web.example",
+        "android_intent_uri": "android://tickets", "ios_universal_link_url": "https://ios.example",
+    }]
+    assert routes[0]["ticketing_deep_link_id"] == "link:1"
+
+
 def test_end_to_end_generic_mappings(tmp_path):
     source = tmp_path / "input.zip"
     destination = tmp_path / "output.zip"

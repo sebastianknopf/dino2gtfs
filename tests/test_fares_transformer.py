@@ -108,7 +108,7 @@ def test_disabled_fares_or_v1_suppress_zone_configuration(features, options, sec
         assert db.execute("SELECT name FROM sqlite_temp_master WHERE name = 'map_stop_field_sources'").fetchone() is None
 
 
-@pytest.mark.parametrize("option", ["extract_fares_v1", "extract_fares_v2"])
+@pytest.mark.parametrize("option", ["extract_fares_v1", "extract_fares_v2", "extract_ticketing_deep_links"])
 def test_fare_options_require_booleans(option):
     with temporary_database() as db, pytest.raises(ConfigurationError, match=option):
         FaresTransformer().transform(db, {"features": {"fares": True}, "options": {option: "false"}})
@@ -301,3 +301,201 @@ def test_v2_reads_each_fare_zone_membership_column(index):
         db.execute("INSERT INTO dino_stop VALUES ('1', '1', 'Station', 'S', '10')")
         transform(db, V2)
         assert db.execute("SELECT * FROM gtfs_stop_areas").fetchall() == [("area:1:10", "S")]
+
+
+TICKETING = {"features": {"fares": True}, "options": {"extract_ticketing_deep_links": True}}
+
+
+def create_ticketing_sources(db):
+    db.execute(
+        "CREATE TABLE dino_line (VERSION TEXT, LINE_NR TEXT, STR_LINE_VAR TEXT, LINE_DIR_NR TEXT, LINE_NAME TEXT)"
+    )
+    db.executemany("INSERT INTO dino_line VALUES (?, ?, 'a', '1', ?)", [
+        ("1", "1", "First"), ("1", "2", "Second"), ("2", "3", "Third"),
+        ("1", "4", "Unattributed"), ("1", "5", "Merged"),
+    ])
+    db.execute("CREATE TABLE dino_line_attribute (VERSION TEXT, LINE_NR TEXT, ATT_SHORT_NAME TEXT, ATT_VALUE TEXT)")
+    db.executemany("INSERT INTO dino_line_attribute VALUES (?, ?, ?, ?)", [
+        ("1", "1", "GtfsWebTicketingLinkUrl", "https://old.example"),
+        ("1", "1", "GtfsWebTicketingLinkUrl", "https://shared.example"),
+        ("1", "1", "GtfsAndroidTicketingIntentUri", "android://shared"),
+        ("1", "2", "GtfsWebTicketingLinkUrl", "https://shared.example"),
+        ("1", "2", "GtfsAndroidTicketingIntentUri", "android://shared"),
+        ("2", "3", "GtfsIosTicketingUniversalLinkUrl", "https://ios.example"),
+        ("1", "4", "OtherAttribute", "ignored"),
+        ("1", "5", "GtfsWebTicketingLinkUrl", "https://last.example"),
+    ])
+    db.execute(
+        "CREATE TABLE map_line_2_routes "
+        "(VERSION TEXT, LINE_NR TEXT, STR_LINE_VAR TEXT, LINE_DIR_NR TEXT, gtfs_id TEXT)"
+    )
+    db.executemany("INSERT INTO map_line_2_routes VALUES (?, ?, 'a', '1', ?)", [
+        ("1", "1", "R1"), ("1", "2", "R2"), ("2", "3", "R3"),
+        ("1", "4", "R4"), ("1", "5", "R1"),
+    ])
+    db.executemany("INSERT INTO gtfs_routes (route_id, route_type) VALUES (?, 3)",
+                   [("R1",), ("R2",), ("R3",), ("R4",)])
+
+
+def test_ticketing_links_deduplicate_and_resolve_merged_routes(caplog):
+    with temporary_database() as db:
+        create_ticketing_sources(db)
+        FaresTransformer().transform(db, TICKETING)
+        assert db.execute("SELECT * FROM gtfs_ticketing_deep_links ORDER BY ticketing_deep_link_id").fetchall() == [
+            ("link:1", "https://shared.example", "android://shared", None),
+            ("link:2", None, None, "https://ios.example"),
+            ("link:3", "https://last.example", None, None),
+        ]
+        assert db.execute("SELECT route_id, ticketing_deep_link_id FROM gtfs_routes ORDER BY route_id").fetchall() == [
+            ("R1", "link:3"), ("R2", "link:1"), ("R3", "link:2"), ("R4", None),
+        ]
+        assert "conflicting ticketing links for merged route 'R1'" in caplog.text
+
+
+def test_ticketing_configured_attribute_names_and_omitted_defaults():
+    settings = {**TICKETING, "options": {
+        **TICKETING["options"],
+        "ticketing_deep_link_web_attribute_name": "WebCustom",
+        "ticketing_deep_link_ios_attribute_name": "IosCustom",
+    }}
+    with temporary_database() as db:
+        create_ticketing_sources(db)
+        db.execute(
+            "INSERT INTO dino_line_attribute VALUES ('1', '1', 'WebCustom', 'https://custom.example')"
+        )
+        db.execute(
+            "INSERT INTO dino_line_attribute VALUES ('1', '1', 'IosCustom', 'https://ios-custom.example')"
+        )
+        FaresTransformer().transform(db, settings)
+        assert db.execute(
+            "SELECT web_url, android_intent_uri, ios_universal_link_url FROM gtfs_ticketing_deep_links "
+            "WHERE ticketing_deep_link_id = 'link:1'"
+        ).fetchone() == ("https://custom.example", "android://shared", "https://ios-custom.example")
+        assert db.execute("SELECT ticketing_deep_link_id FROM gtfs_routes WHERE route_id = 'R3'").fetchone() == (None,)
+
+
+def test_ticketing_same_attribute_can_supply_multiple_fields():
+    settings = {**TICKETING, "options": {
+        **TICKETING["options"],
+        "ticketing_deep_link_android_attribute_name": "GtfsWebTicketingLinkUrl",
+        "ticketing_deep_link_ios_attribute_name": "GtfsWebTicketingLinkUrl",
+    }}
+    with temporary_database() as db:
+        create_ticketing_sources(db)
+        FaresTransformer().transform(db, settings)
+        assert db.execute(
+            "SELECT web_url, android_intent_uri, ios_universal_link_url FROM gtfs_ticketing_deep_links "
+            "WHERE ticketing_deep_link_id = 'link:1'"
+        ).fetchone() == ("https://shared.example", "https://shared.example", "https://shared.example")
+
+
+@pytest.mark.parametrize("option", [
+    "ticketing_deep_link_web_attribute_name",
+    "ticketing_deep_link_android_attribute_name",
+    "ticketing_deep_link_ios_attribute_name",
+])
+@pytest.mark.parametrize("value", [None, "", "  ", 42, False])
+def test_ticketing_attribute_names_must_be_nonempty_strings(option, value):
+    settings = {**TICKETING, "options": {**TICKETING["options"], option: value}}
+    with temporary_database() as db, pytest.raises(ConfigurationError, match=rf"options\.{option}"):
+        FaresTransformer().transform(db, settings)
+
+
+def test_ticketing_mappings_apply_before_deduplication():
+    settings = {
+        **TICKETING,
+        "defaults": {"ticketing_deep_links": {
+            "web_url": "fallback-{line.LINE_NR}", "android_intent_uri": "android://default",
+        }},
+        "overrides": {"ticketing_deep_links": {
+            "web_url": "web-{line_attribute.VERSION}", "ios_universal_link_url": None,
+        }},
+    }
+    with temporary_database() as db:
+        create_ticketing_sources(db)
+        FaresTransformer().transform(db, settings)
+        assert db.execute("SELECT * FROM gtfs_ticketing_deep_links ORDER BY ticketing_deep_link_id").fetchall() == [
+            ("link:1", "web-1", "android://shared", None),
+            ("link:2", "web-2", "android://default", None),
+            ("link:3", "web-1", "android://default", None),
+        ]
+        assert db.execute("SELECT ticketing_deep_link_id FROM gtfs_routes WHERE route_id = 'R4'").fetchone() == (None,)
+
+
+def test_ticketing_defaults_fill_missing_urls_and_preserve_sources():
+    settings = {**TICKETING, "defaults": {"ticketing_deep_links": {
+        "web_url": "fallback-{line.LINE_NR}", "ios_universal_link_url": "https://ios-default",
+    }}}
+    with temporary_database() as db:
+        create_ticketing_sources(db)
+        FaresTransformer().transform(db, settings)
+        assert db.execute(
+            "SELECT web_url, android_intent_uri, ios_universal_link_url FROM gtfs_ticketing_deep_links "
+            "WHERE ticketing_deep_link_id = 'link:2'"
+        ).fetchone() == ("fallback-3", None, "https://ios.example")
+
+
+@pytest.mark.parametrize("features, options", [
+    ({}, {"extract_ticketing_deep_links": True}),
+    ({"fares": False}, {"extract_ticketing_deep_links": True}),
+    ({"fares": True}, {}),
+    ({"fares": True}, {"extract_ticketing_deep_links": False}),
+])
+def test_ticketing_disabled_leaves_routes_untouched(features, options):
+    with temporary_database() as db:
+        create_ticketing_sources(db)
+        FaresTransformer().transform(db, {"features": features, "options": options})
+        assert db.execute("SELECT * FROM gtfs_ticketing_deep_links").fetchall() == []
+        assert db.execute("SELECT ticketing_deep_link_id FROM gtfs_routes WHERE ticketing_deep_link_id IS NOT NULL").fetchall() == []
+
+
+def test_ticketing_missing_attributes_is_optional():
+    with temporary_database() as db:
+        FaresTransformer().transform(db, TICKETING)
+        assert db.execute("SELECT * FROM gtfs_ticketing_deep_links").fetchall() == []
+
+
+def test_ticketing_blank_source_and_blank_override_do_not_create_empty_link(caplog):
+    with temporary_database() as db:
+        create_ticketing_sources(db)
+        db.execute("DELETE FROM dino_line_attribute WHERE LINE_NR != '1'")
+        db.execute("UPDATE dino_line_attribute SET ATT_VALUE = ''")
+        FaresTransformer().transform(db, TICKETING)
+        assert db.execute("SELECT * FROM gtfs_ticketing_deep_links").fetchall() == []
+        assert "ticketing attributes resolve to blank URLs" in caplog.text
+
+
+def test_ticketing_defaults_can_fill_blank_recognized_attribute():
+    settings = {**TICKETING, "defaults": {"ticketing_deep_links": {"web_url": "https://fallback.example"}}}
+    with temporary_database() as db:
+        create_ticketing_sources(db)
+        db.execute("DELETE FROM dino_line_attribute WHERE LINE_NR != '1'")
+        db.execute("UPDATE dino_line_attribute SET ATT_VALUE = ''")
+        FaresTransformer().transform(db, settings)
+        assert db.execute("SELECT * FROM gtfs_ticketing_deep_links").fetchall() == [
+            ("link:1", "https://fallback.example", None, None),
+        ]
+        assert db.execute("SELECT ticketing_deep_link_id FROM gtfs_routes WHERE route_id = 'R1'").fetchone() == ("link:1",)
+
+
+def test_ticketing_present_attribute_table_requires_columns():
+    with temporary_database() as db:
+        db.execute("CREATE TABLE dino_line_attribute (VERSION TEXT)")
+        with pytest.raises(InputError, match="missing required columns"):
+            FaresTransformer().transform(db, TICKETING)
+
+
+@pytest.mark.parametrize("section", ["defaults", "overrides"])
+def test_ticketing_id_cannot_be_configured(section):
+    with temporary_database() as db, pytest.raises(ConfigurationError, match="ticketing_deep_link_id"):
+        FaresTransformer().transform(
+            db, {**TICKETING, section: {"ticketing_deep_links": {"ticketing_deep_link_id": "custom"}}}
+        )
+
+
+def test_ticketing_existing_id_collision_fails():
+    with temporary_database() as db:
+        create_ticketing_sources(db)
+        db.execute("INSERT INTO gtfs_ticketing_deep_links (ticketing_deep_link_id) VALUES ('link:1')")
+        with pytest.raises(CollisionError, match="link:1"):
+            FaresTransformer().transform(db, TICKETING)
