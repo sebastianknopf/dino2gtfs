@@ -16,6 +16,8 @@ defaults:
     platform_code: "{stop_place.STOPPING_POINT_SHORTNAME}"
   stop_times:
     timepoint: 1
+  areas:
+    area_name: "Zone {fare_zone.FARE_ZONE_NR}"
 overrides:
   trips:
     trip_headsign: "{vehicle_destination_text.VDT_TEXT_FRONT1}"
@@ -66,8 +68,12 @@ options:
   max_connection_waiting_time_minutes: 10
   extract_platform_codes: false
   extract_incomplete_shapes: false
-  extract_fares_v1: true
-  extract_fares_v2: true
+  extract_fares_v1: false
+  extract_fares_v2: false
+  extract_ticketing_deep_links: true
+  ticketing_deep_link_web_attribute_name: GtfsWebTicketingLinkUrl
+  ticketing_deep_link_android_attribute_name: GtfsAndroidTicketingIntentUri
+  ticketing_deep_link_ios_attribute_name: GtfsIosTicketingUniversalLinkUrl
 features:
   shapes: true
   headsigns: true

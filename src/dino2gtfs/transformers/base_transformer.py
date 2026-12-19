@@ -15,7 +15,7 @@ from dino2gtfs.transformers.intf_transformer import Transformer
 Row = dict[str, object]
 SourceKey = tuple[str, ...]
 
-MAPPABLE_ENTITIES = {"agency", "stops", "routes", "trips", "notices", "stop_times", "areas"}
+MAPPABLE_ENTITIES = {"agency", "stops", "routes", "trips", "notices", "stop_times", "areas", "ticketing_deep_links"}
 MAPPABLE_STOP_TIME_FIELDS = {"timepoint"}
 NON_KEY_ID_FIELDS = {"direction_id"}
 

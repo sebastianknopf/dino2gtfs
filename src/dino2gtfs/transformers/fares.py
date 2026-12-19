@@ -4,13 +4,20 @@ import sqlite3
 from collections.abc import Mapping
 from typing import Any
 
-from dino2gtfs.domain.errors import CollisionError, ConfigurationError
+from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
 from dino2gtfs.domain.field_mapping import FieldMapper, SourceLookup
 from dino2gtfs.transformers.base_transformer import (
     TransformerBase, optional_source_value, source_columns, source_key, source_rows,
 )
 
 LOGGER = logging.getLogger(__name__)
+
+TICKETING_FIELDS = {
+    "web_url": ("ticketing_deep_link_web_attribute_name", "GtfsWebTicketingLinkUrl"),
+    "android_intent_uri": ("ticketing_deep_link_android_attribute_name", "GtfsAndroidTicketingIntentUri"),
+    "ios_universal_link_url": ("ticketing_deep_link_ios_attribute_name", "GtfsIosTicketingUniversalLinkUrl"),
+}
+LINE_KEY = ("VERSION", "LINE_NR", "STR_LINE_VAR", "LINE_DIR_NR")
 
 
 class FaresTransformer(TransformerBase):
@@ -47,7 +54,7 @@ class FaresTransformer(TransformerBase):
         if not isinstance(options, Mapping):
             raise ConfigurationError("options must be a mapping")
         
-        for option in ("extract_fares_v1", "extract_fares_v2"):
+        for option in ("extract_fares_v1", "extract_fares_v2", "extract_ticketing_deep_links"):
             if not isinstance(options.get(option, False), bool):
                 raise ConfigurationError(f"options.{option} must be a boolean")
         
@@ -56,6 +63,113 @@ class FaresTransformer(TransformerBase):
         
         if options.get("extract_fares_v2", False):
             self._transform_v2(database, settings)
+
+        if options.get("extract_ticketing_deep_links", False):
+            self._transform_ticketing_deep_links(database, settings, options)
+
+    def _transform_ticketing_deep_links(
+        self, database: sqlite3.Connection, settings: Mapping[str, Any], options: Mapping[str, Any]
+    ) -> None:
+        attribute_fields: dict[str, list[str]] = {}
+        for field, (option, default) in TICKETING_FIELDS.items():
+            name = options.get(option, default)
+            if not isinstance(name, str) or not name.strip():
+                raise ConfigurationError(f"options.{option} must be a non-empty string")
+            
+            attribute_fields.setdefault(name, []).append(field)
+
+        defaults = self.configured_fields(database, settings, "ticketing_deep_links", "defaults")
+        overrides = self.configured_fields(database, settings, "ticketing_deep_links", "overrides")
+        mapper = FieldMapper(database, "ticketing_deep_links", defaults, overrides, {
+            "line": "line", "line_attribute": "line_attribute",
+        })
+        
+        if not source_columns(
+            database, "line_attribute", ("VERSION", "LINE_NR", "ATT_SHORT_NAME", "ATT_VALUE"), optional=True
+        ):
+            return
+        
+        source_columns(database, "line", LINE_KEY)
+
+        attributes: dict[tuple[str, str], dict[str, object]] = {}
+        last_attributes: dict[tuple[str, str], dict[str, object]] = {}
+        for rowid, row in source_rows(database, "line_attribute"):
+            matching_fields = attribute_fields.get(optional_source_value(row, "ATT_SHORT_NAME") or "")
+            if matching_fields is None:
+                continue
+            
+            context = f"line_attribute.din row {rowid}"
+            key = source_key(row, ("VERSION", "LINE_NR"), context)
+            for field in matching_fields:
+                attributes.setdefault(key, {})[field] = optional_source_value(row, "ATT_VALUE")
+            
+            last_attributes[key] = row
+
+        route_mappings: dict[tuple[str, ...], set[str]] = {}
+        for *key, identifier in database.execute(
+            "SELECT VERSION, LINE_NR, STR_LINE_VAR, LINE_DIR_NR, gtfs_id FROM map_line_2_routes"
+        ):
+            route_mappings.setdefault(tuple(key), set()).add(identifier)
+
+        existing_ids = {row[0] for row in database.execute("SELECT ticketing_deep_link_id FROM gtfs_ticketing_deep_links")}
+        links: dict[tuple[str | None, ...], str] = {}
+        routes: dict[str, tuple[str | None, str]] = {}
+        fields = tuple(TICKETING_FIELDS)
+        for rowid, row in source_rows(database, "line"):
+            context = f"line.din row {rowid}"
+            key = source_key(row, LINE_KEY, context)
+            if key[:2] not in attributes:
+                continue
+            
+            identifiers = route_mappings.get(key, set())
+            if not identifiers:
+                LOGGER.warning("%s: no GTFS route mapping; ticketing link skipped", context)
+                continue
+            
+            values = mapper.apply(
+                {field: attributes[key[:2]].get(field) for field in fields},
+                {"line": row, "line_attribute": last_attributes[key[:2]]}, context,
+            )
+            
+            urls = tuple(
+                str(int(value)) if isinstance(value, bool) else str(value) if value is not None else None
+                for field in fields for value in (values[field],)
+            )
+            
+            identifier = None
+            if any(value is not None and value.strip() for value in urls):
+                if urls not in links:
+                    identifier = f"link:{len(links) + 1}"
+                    if identifier in existing_ids:
+                        raise CollisionError(f"{context}: identity collision in gtfs_ticketing_deep_links: {identifier!r}")
+                    
+                    links[urls] = identifier
+                identifier = links[urls]
+            else:
+                LOGGER.warning("%s: ticketing attributes resolve to blank URLs; no link generated", context)
+
+            for route in sorted(identifiers):
+                previous = routes.get(route)
+                if previous is not None and previous[0] != identifier:
+                    LOGGER.warning(
+                        "%s: conflicting ticketing links for merged route %r (previously %s); using last attributed line",
+                        context, route, previous[1],
+                    )
+                
+                routes[route] = (identifier, context)
+
+        database.executemany(
+            "INSERT INTO gtfs_ticketing_deep_links "
+            "(ticketing_deep_link_id, web_url, android_intent_uri, ios_universal_link_url) VALUES (?, ?, ?, ?)",
+            ((identifier, *urls) for urls, identifier in links.items()),
+        )
+        
+        database.executemany(
+            "UPDATE gtfs_routes SET ticketing_deep_link_id = ? WHERE route_id = ?",
+            ((identifier, route) for route, (identifier, _) in routes.items()),
+        )
+        
+        LOGGER.info("transformed %d unique ticketing links for %d routes", len(links), len(routes))
 
     def _transform_v1(self, database: sqlite3.Connection, settings: Mapping[str, Any]) -> None:
         defaults = self.configured_fields(database, settings, "stops", "defaults")
