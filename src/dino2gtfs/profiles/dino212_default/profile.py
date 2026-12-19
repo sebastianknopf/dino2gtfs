@@ -30,9 +30,9 @@ class Dino212Profile(ProfileBase):
         StopsTransformer,
         ShapesTransformer,
         RoutesTransformer,
-        FaresTransformer,
         CalendarTransformer,
         TripsTransformer,
+        FaresTransformer,
         TransfersTransformer,
         NoticesTransformer,
     )

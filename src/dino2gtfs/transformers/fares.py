@@ -66,6 +66,39 @@ class FaresTransformer(TransformerBase):
 
         if options.get("extract_ticketing_deep_links", False):
             self._transform_ticketing_deep_links(database, settings, options)
+            self._exclude_ticketing_stops(database, options)
+
+    def _exclude_ticketing_stops(self, database: sqlite3.Connection, options: Mapping[str, Any]) -> None:
+        option = "ticketing_deep_link_exclude_stop_attribute_name"
+        name = options.get(option, "GtfsExcludeStopFromTicketing")
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigurationError(f"options.{option} must be a non-empty string")
+
+        if not source_columns(
+            database, "stop_attribute", ("VERSION", "STOP_NR", "ATT_SHORT_NAME", "ATT_VALUE"), optional=True
+        ):
+            return
+
+        for rowid, row in source_rows(database, "stop_attribute"):
+            if row.get("ATT_SHORT_NAME") == name and (optional_source_value(row, "ATT_VALUE") or "").strip() == "1":
+                source_key(row, ("VERSION", "STOP_NR"), f"stop_attribute.din row {rowid}")
+
+        database.execute(
+            "WITH excluded_stations AS ("
+            " SELECT DISTINCT m.gtfs_id FROM map_stop_2_stops AS m"
+            " JOIN dino_stop_attribute AS a ON a.VERSION = m.VERSION AND a.STOP_NR = m.STOP_ID"
+            " WHERE a.ATT_SHORT_NAME = ? AND TRIM(a.ATT_VALUE) = '1'"
+            "), excluded_stops AS ("
+            " SELECT gtfs_id AS stop_id FROM excluded_stations"
+            " UNION SELECT s.stop_id FROM gtfs_stops AS s"
+            " JOIN excluded_stations AS e ON s.parent_station = e.gtfs_id"
+            ")"
+            " UPDATE gtfs_stop_times SET ticketing_type = 1"
+            " WHERE stop_id IN (SELECT stop_id FROM excluded_stops)",
+            (name,),
+        )
+        
+        LOGGER.info("applied ticketing exclusions from stop attributes")
 
     def _transform_ticketing_deep_links(
         self, database: sqlite3.Connection, settings: Mapping[str, Any], options: Mapping[str, Any]

@@ -74,6 +74,7 @@ options:
   ticketing_deep_link_web_attribute_name: GtfsWebTicketingLinkUrl
   ticketing_deep_link_android_attribute_name: GtfsAndroidTicketingIntentUri
   ticketing_deep_link_ios_attribute_name: GtfsIosTicketingUniversalLinkUrl
+  ticketing_deep_link_exclude_stop_attribute_name: GtfsExcludeStopFromTicketing
 features:
   shapes: true
   headsigns: true
