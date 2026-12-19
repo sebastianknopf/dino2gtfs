@@ -4,8 +4,8 @@ from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputErr
 from dino2gtfs.infrastructure.sqlite import temporary_database
 from dino2gtfs.profiles.dino212_default.profile import Dino212Profile
 from dino2gtfs.transformers.fares import FaresTransformer
-from dino2gtfs.transformers.routes import RoutesTransformer
 from dino2gtfs.transformers.stops import StopsTransformer
+from dino2gtfs.transformers.trips import TripsTransformer
 
 
 SETTINGS = {
@@ -46,9 +46,9 @@ def zones(db):
     return dict(db.execute("SELECT stop_id, zone_id FROM gtfs_stops"))
 
 
-def test_fares_transformer_follows_routes():
+def test_fares_transformer_follows_trips():
     transformers = Dino212Profile.transformers
-    assert transformers[transformers.index(RoutesTransformer) + 1] is FaresTransformer
+    assert transformers[transformers.index(TripsTransformer) + 1] is FaresTransformer
 
 
 def test_v1_uses_stop_source_and_leaves_blank_zones_null():
@@ -498,4 +498,88 @@ def test_ticketing_existing_id_collision_fails():
         create_ticketing_sources(db)
         db.execute("INSERT INTO gtfs_ticketing_deep_links (ticketing_deep_link_id) VALUES ('link:1')")
         with pytest.raises(CollisionError, match="link:1"):
+            FaresTransformer().transform(db, TICKETING)
+
+
+def create_ticketing_stop_sources(db):
+    db.execute(
+        "CREATE TABLE dino_stop_attribute (VERSION TEXT, STOP_NR TEXT, ATT_SHORT_NAME TEXT, ATT_VALUE TEXT)"
+    )
+    db.executemany("INSERT INTO dino_stop_attribute VALUES (?, ?, ?, ?)", [
+        ("1", "1", "GtfsExcludeStopFromTicketing", "1"),
+        ("2", "1", "GtfsExcludeStopFromTicketing", "0"),
+        ("1", "2", "GtfsExcludeStopFromTicketing", "0"),
+        ("1", "3", "OtherAttribute", "1"),
+        ("1", "4", "GtfsExcludeStopFromTicketing", None),
+        ("3", "2", "GtfsExcludeStopFromTicketing", "1"),
+    ])
+    db.execute("CREATE TABLE map_stop_2_stops (VERSION TEXT, STOP_ID TEXT, gtfs_id TEXT)")
+    db.executemany("INSERT INTO map_stop_2_stops VALUES (?, ?, ?)", [
+        ("1", "1", "S1"), ("2", "1", "S1"), ("1", "2", "S2"),
+        ("1", "3", "S3"), ("1", "4", "S4"),
+    ])
+    db.executemany(
+        "INSERT INTO gtfs_stops (stop_id, parent_station, location_type) VALUES (?, ?, ?)",
+        [("S1", None, 1), ("P1", "S1", 0), ("P2", "S1", 0),
+         ("S2", None, 1), ("P3", "S2", 0), ("S3", None, 1), ("S4", None, 1)],
+    )
+    db.executemany(
+        "INSERT INTO gtfs_stop_times (trip_id, stop_sequence, stop_id) VALUES (?, ?, ?)",
+        [("T1", 1, "S1"), ("T1", 2, "P1"), ("T1", 3, "P2"),
+         ("T1", 4, "P3"), ("T1", 5, "S2"), ("T1", 6, "S3"),
+         ("T1", 7, "S4"), ("T2", 1, "P1")],
+    )
+
+
+def test_ticketing_excludes_all_station_and_child_stop_times():
+    with temporary_database() as db:
+        create_ticketing_stop_sources(db)
+        FaresTransformer().transform(db, TICKETING)
+        assert db.execute(
+            "SELECT trip_id, stop_id, ticketing_type FROM gtfs_stop_times ORDER BY trip_id, stop_sequence"
+        ).fetchall() == [
+            ("T1", "S1", 1), ("T1", "P1", 1), ("T1", "P2", 1),
+            ("T1", "P3", None), ("T1", "S2", None), ("T1", "S3", None),
+            ("T1", "S4", None), ("T2", "P1", 1),
+        ]
+
+
+def test_ticketing_stop_exclusion_uses_configured_attribute():
+    settings = {**TICKETING, "options": {
+        **TICKETING["options"], "ticketing_deep_link_exclude_stop_attribute_name": "OtherAttribute",
+    }}
+    with temporary_database() as db:
+        create_ticketing_stop_sources(db)
+        FaresTransformer().transform(db, settings)
+        assert db.execute(
+            "SELECT stop_id FROM gtfs_stop_times WHERE ticketing_type = 1"
+        ).fetchall() == [("S3",)]
+
+
+@pytest.mark.parametrize("features, options", [
+    ({}, {"extract_ticketing_deep_links": True}),
+    ({"fares": False}, {"extract_ticketing_deep_links": True}),
+    ({"fares": True}, {}),
+    ({"fares": True}, {"extract_ticketing_deep_links": False}),
+])
+def test_ticketing_stop_exclusions_respect_feature_gates(features, options):
+    with temporary_database() as db:
+        create_ticketing_stop_sources(db)
+        FaresTransformer().transform(db, {"features": features, "options": options})
+        assert db.execute("SELECT COUNT(*) FROM gtfs_stop_times WHERE ticketing_type IS NOT NULL").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("value", [None, "", " ", 1, False])
+def test_ticketing_stop_exclusion_attribute_requires_nonempty_name(value):
+    settings = {**TICKETING, "options": {
+        **TICKETING["options"], "ticketing_deep_link_exclude_stop_attribute_name": value,
+    }}
+    with temporary_database() as db, pytest.raises(ConfigurationError, match="exclude_stop_attribute_name"):
+        FaresTransformer().transform(db, settings)
+
+
+def test_ticketing_stop_attribute_requires_columns():
+    with temporary_database() as db:
+        db.execute("CREATE TABLE dino_stop_attribute (VERSION TEXT)")
+        with pytest.raises(InputError, match="missing required columns"):
             FaresTransformer().transform(db, TICKETING)

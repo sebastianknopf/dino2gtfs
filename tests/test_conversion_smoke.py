@@ -182,6 +182,51 @@ def test_end_to_end_exports_ticketing_deep_links(tmp_path):
     assert routes[0]["ticketing_deep_link_id"] == "link:1"
 
 
+def test_end_to_end_excludes_ticketing_for_station_and_children(tmp_path):
+    source = tmp_path / "input.zip"
+    destination = tmp_path / "output.zip"
+    config = global_config(tmp_path)
+    with config.open("a") as stream:
+        stream.write(
+            "features:\n  fares: true\n  notices: false\n  shapes: false\n  transfers: false\n"
+            "options:\n  extract_ticketing_deep_links: true\n"
+            "  ticketing_deep_link_exclude_stop_attribute_name: NoTicket\n"
+        )
+    with ZipFile(source, "w") as archive:
+        add_calendar(archive)
+        archive.writestr(
+            "stop.din", "VERSION;STOP_NR;STOP_NAME;GLOBAL_ID\n1;1;First;S1\n1;2;Second;S2\n"
+        )
+        archive.writestr(
+            "stop_point.din", "VERSION;STOP_NR;STOP_AREA_NR;STOPPING_POINT_NR;GLOBAL_ID\n"
+            "1;1;1;1;P1\n1;2;1;1;P2\n"
+        )
+        archive.writestr("stop_attribute.din", "VERSION;STOP_NR;ATT_SHORT_NAME;ATT_VALUE\n1;1;NoTicket;1\n")
+        archive.writestr("operator.din", "VERSION;OP_CODE;OP_LONG_NAME\n1;1;Operator\n")
+        archive.writestr(
+            "line.din", "VERSION;LINE_NR;STR_LINE_VAR;LINE_DIR_NR;OP_CODE;LINE_NAME;GLOBAL_ID;BRANCH_NR\n"
+            "1;42;a;1;1;42;R;1\n"
+        )
+        archive.writestr(
+            "route.din", "VERSION;LINE_NR;STR_LINE_VAR;LINE_DIR_NR;LINE_CONSEC_NR;STOP_NR;STOPPING_POINT_NR\n"
+            "1;42;a;1;1;1;1\n1;42;a;1;2;2;1\n"
+        )
+        archive.writestr(
+            "timing_pattern.din",
+            "VERSION;LINE_NR;STR_LINE_VAR;LINE_DIR_NR;LINE_CONSEC_NR;TIMING_GROUP_NR;TT_REL\n"
+            "1;42;a;1;1;1;0\n1;42;a;1;2;1;60\n"
+        )
+        archive.writestr(
+            "trip.din", "VERSION;LINE_NR;STR_LINE_VAR;LINE_DIR_NR;TRIP_ID;TIMING_GROUP_NR;DEPARTURE_TIME;"
+            "DAY_ATTRIBUTE_NR\n1;42;a;1;T1;1;3600;1\n"
+        )
+    assert main(["convert", "--profile", "dino212_default", "--config", str(config),
+                 "--input", str(source), "--output", str(destination)]) == 0
+    with ZipFile(destination) as archive, archive.open("stop_times.txt") as stream:
+        rows = list(csv.DictReader(io.TextIOWrapper(stream, encoding="utf-8-sig", newline="")))
+    assert [(row["stop_id"], row["ticketing_type"]) for row in rows] == [("P1", "1"), ("P2", "")]
+
+
 def test_end_to_end_generic_mappings(tmp_path):
     source = tmp_path / "input.zip"
     destination = tmp_path / "output.zip"
