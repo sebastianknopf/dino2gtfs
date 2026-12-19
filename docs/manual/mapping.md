@@ -41,6 +41,7 @@ The following values describe the transformer behavior **without a configured fi
 | `stop_times` | `timepoint` | `null`. |
 | `notices` | `display_text` | `notice.NOTICE_TEXT`; a blank notice is skipped with a warning, and text over 250 characters is truncated. |
 | `areas` | `area_name` | `fare_zone.FARE_ZONE_LONG_NAME`, or `null` when blank or absent. |
+| `ticketing_deep_links` | `web_url`, `android_intent_uri`, `ios_universal_link_url` | The corresponding DINO line attribute, or `null` if absent or blank. |
 
 The sample configuration supplies agency timezone `Europe/Berlin`, language `de`, URL `https://example.org`, email `example@example.org`, and `cemv_support: 0`; route type `3` and `cemv_support: 0`; platform code `{stop_place.STOPPING_POINT_SHORTNAME}`; and stop-time `timepoint: 1` as defaults. It also overrides `trip_headsign` with `{vehicle_destination_text.VDT_TEXT_FRONT1}`. Platform-code extraction is disabled in that sample, so its template has no effect until enabled. The sample URL and email are placeholders, not authoritative operator information.
 
@@ -114,6 +115,11 @@ When `features.headsigns` is `false`, `trip_headsign` is suppressed even if conf
 
 - **Fields:** `timepoint` only.
 - **DINO Context:** the same namespaces and trip-level selection as `trips` above. For example, `route` refers to the last matching route row for the trip, not necessarily the row for the individual stop time.
+
+### `ticketing_deep_links`
+
+- **Fields:** `web_url`, `android_intent_uri`, `ios_universal_link_url`.
+- **DINO Context:** `line` is the current line row; `line_attribute` is the last recognized ticketing attribute row for that line's version and line number.
 
 ### `notices`
 
