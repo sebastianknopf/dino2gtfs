@@ -161,6 +161,7 @@ def test_overrides_take_precedence_and_all_configured_columns_are_inserted():
     ({"missing": {}}, "unknown GTFS entity"),
     ({"stops": {"stop_id": "x"}}, "id field"),
     ({"stops": {"parent_station": "x"}}, "id field"),
+    ({"areas": {"area_id": "x"}}, "id field"),
     ({"locations": {"id": "x"}}, "unsupported GTFS entity"),
     ({"stops": {"stop_name": ["invalid"]}}, "scalar SQLite value"),
     ({"stops": {"stop_lat": float("nan")}}, "must be finite"),
@@ -177,7 +178,10 @@ def test_mapping_validation_distinguishes_keys_from_direction_and_limits_entitie
         assert transformer.configured_fields(
             db, {"overrides": {"trips": {"direction_id": 1}}}, "trips", "overrides"
         ) == {"direction_id": 1}
-        for entity, field in (("trips", "shape_id"), ("stops", "zone_id"), ("stop_times", "pickup_type")):
+        assert transformer.configured_fields(
+            db, {"overrides": {"stops": {"zone_id": "zone"}}}, "stops", "overrides"
+        ) == {"zone_id": "zone"}
+        for entity, field in (("trips", "shape_id"), ("stops", "stop_id"), ("stop_times", "pickup_type")):
             with pytest.raises(ConfigurationError):
                 transformer.configured_fields(db, {"overrides": {entity: {field: 1}}}, entity, "overrides")
         with pytest.raises(ConfigurationError, match="unsupported GTFS entity"):

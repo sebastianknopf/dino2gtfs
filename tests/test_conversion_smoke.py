@@ -70,6 +70,76 @@ def test_end_to_end_exports_agency(tmp_path):
         assert b"R,agency:1,42,,,0," in archive.read("routes.txt")
 
 
+def test_end_to_end_exports_fare_zones(tmp_path):
+    source = tmp_path / "input.zip"
+    destination = tmp_path / "output.zip"
+    config = global_config(tmp_path)
+    with config.open("a") as stream:
+        stream.write(
+            "features:\n  fares: true\n"
+            "options:\n  extract_fares_v1: true\n"
+            "overrides:\n  stops:\n    zone_id: 'zone-{stop.FARE_ZONE1_NR}'\n"
+        )
+    with ZipFile(source, "w") as archive:
+        add_calendar(archive)
+        add_route_stops(archive)
+        archive.writestr(
+            "stop.din", "VERSION;STOP_NR;STOP_NAME;GLOBAL_ID;FARE_ZONE1_NR\n"
+            "1;1;Test;S1;12\n1;2;No zone;S2;\n"
+        )
+        archive.writestr("operator.din", "VERSION;OP_CODE;OP_LONG_NAME\n1;1;Operator\n")
+        archive.writestr(
+            "line.din", "VERSION;LINE_NR;STR_LINE_VAR;LINE_DIR_NR;OP_CODE;LINE_NAME;GLOBAL_ID;BRANCH_NR\n"
+            "1;42;a;1;1;42;R;1\n"
+        )
+
+    assert main(["convert", "--profile", "dino212_default", "--config", str(config),
+                 "--input", str(source), "--output", str(destination)]) == 0
+    with ZipFile(destination) as archive, archive.open("stops.txt") as stream:
+        rows = list(csv.DictReader(io.TextIOWrapper(stream, encoding="utf-8-sig", newline="")))
+    assert {row["stop_id"]: row["zone_id"] for row in rows} == {"S1": "zone-12", "S2": ""}
+
+
+def test_end_to_end_exports_fares_v2_areas_and_station_memberships(tmp_path):
+    source = tmp_path / "input.zip"
+    destination = tmp_path / "output.zip"
+    config = global_config(tmp_path)
+    with config.open("a") as stream:
+        stream.write(
+            "  areas:\n    mode: template\n    template: 'zone-{fare_zone.FARE_ZONE_NR}'\n"
+            "features:\n  fares: true\n"
+            "options:\n  extract_fares_v2: true\n"
+        )
+    with ZipFile(source, "w") as archive:
+        add_calendar(archive)
+        add_route_stops(archive)
+        archive.writestr(
+            "stop.din", "VERSION;STOP_NR;STOP_NAME;GLOBAL_ID;FARE_ZONE1_NR;FARE_ZONE2_NR\n"
+            "1;1;Test;S1;12;13\n"
+        )
+        archive.writestr(
+            "stop_point.din", "VERSION;STOP_NR;STOP_AREA_NR;STOPPING_POINT_NR;GLOBAL_ID\n1;1;1;1;P1\n"
+        )
+        archive.writestr(
+            "fare_zone.din", "VERSION;FARE_ZONE_NR;FARE_ZONE_LONG_NAME;FARE_ZONE_TYPE\n"
+            "1;12;City;0\n1;13;Excluded;1\n"
+        )
+        archive.writestr("operator.din", "VERSION;OP_CODE;OP_LONG_NAME\n1;1;Operator\n")
+        archive.writestr(
+            "line.din", "VERSION;LINE_NR;STR_LINE_VAR;LINE_DIR_NR;OP_CODE;LINE_NAME;GLOBAL_ID;BRANCH_NR\n"
+            "1;42;a;1;1;42;R;1\n"
+        )
+    assert main(["convert", "--profile", "dino212_default", "--config", str(config),
+                 "--input", str(source), "--output", str(destination)]) == 0
+    with ZipFile(destination) as archive:
+        with archive.open("areas.txt") as stream:
+            areas = list(csv.DictReader(io.TextIOWrapper(stream, encoding="utf-8-sig", newline="")))
+        with archive.open("stop_areas.txt") as stream:
+            memberships = list(csv.DictReader(io.TextIOWrapper(stream, encoding="utf-8-sig", newline="")))
+    assert areas == [{"area_id": "zone-12", "area_name": "City"}]
+    assert memberships == [{"area_id": "zone-12", "stop_id": "S1"}]
+
+
 def test_end_to_end_generic_mappings(tmp_path):
     source = tmp_path / "input.zip"
     destination = tmp_path / "output.zip"

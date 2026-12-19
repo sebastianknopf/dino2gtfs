@@ -1,0 +1,303 @@
+import pytest
+
+from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
+from dino2gtfs.infrastructure.sqlite import temporary_database
+from dino2gtfs.profiles.dino212_default.profile import Dino212Profile
+from dino2gtfs.transformers.fares import FaresTransformer
+from dino2gtfs.transformers.routes import RoutesTransformer
+from dino2gtfs.transformers.stops import StopsTransformer
+
+
+SETTINGS = {
+    "ids": {"stops": {"mode": "global"}},
+    "features": {"fares": True},
+    "options": {"extract_fares_v1": True},
+}
+
+
+def create_stops(db):
+    db.execute(
+        "CREATE TABLE dino_stop (VERSION TEXT, STOP_NR TEXT, STOP_NAME TEXT, GLOBAL_ID TEXT, "
+        "IS_RESPONSIBLE_STOP TEXT, FARE_ZONE1_NR TEXT, OTHER_ZONE TEXT)"
+    )
+    db.executemany("INSERT INTO dino_stop VALUES (?, ?, ?, ?, ?, ?, ?)", [
+        ("1", "1", "Responsible", "S", "1", "10", "A"),
+        ("2", "1", "Later", "S", "0", "20", "B"),
+        ("1", "2", "Blank", "T", "1", "  ", "C"),
+        ("1", "3", "Null", "U", "1", None, "D"),
+    ])
+    db.execute(
+        "CREATE TABLE dino_stop_point (VERSION TEXT, STOP_NR TEXT, STOP_AREA_NR TEXT, "
+        "STOPPING_POINT_NR TEXT, GLOBAL_ID TEXT, STOPPING_POINT_SHORTNAME TEXT)"
+    )
+    db.execute("INSERT INTO dino_stop_point VALUES ('2', '1', '1', '1', 'P', 'Point')")
+
+
+def transform(db, settings):
+    stops = StopsTransformer()
+    stops.initialize(db, settings)
+    stops.transform(db, settings)
+    fares = FaresTransformer()
+    fares.initialize(db, settings)
+    fares.transform(db, settings)
+
+
+def zones(db):
+    return dict(db.execute("SELECT stop_id, zone_id FROM gtfs_stops"))
+
+
+def test_fares_transformer_follows_routes():
+    transformers = Dino212Profile.transformers
+    assert transformers[transformers.index(RoutesTransformer) + 1] is FaresTransformer
+
+
+def test_v1_uses_stop_source_and_leaves_blank_zones_null():
+    with temporary_database() as db:
+        create_stops(db)
+        transform(db, SETTINGS)
+        # Merged station mapping uses the last station; the point uses its selected parent.
+        assert zones(db) == {"S": "20", "P": "10", "T": None, "U": None}
+
+
+@pytest.mark.parametrize("section, value, expected", [
+    ("defaults", "fallback", {"S": "20", "P": "10", "T": "fallback", "U": "fallback"}),
+    ("overrides", "{stop.OTHER_ZONE}", {"S": "B", "P": "A", "T": "C", "U": "D"}),
+    ("overrides", "{stop_place.STOPPING_POINT_SHORTNAME}", {"S": None, "P": "Point", "T": None, "U": None}),
+    ("overrides", None, {"S": None, "P": None, "T": None, "U": None}),
+])
+def test_zone_mapping_precedence_and_context(section, value, expected):
+    with temporary_database() as db:
+        create_stops(db)
+        transform(db, {**SETTINGS, section: {"stops": {"zone_id": value}}})
+        assert zones(db) == expected
+
+
+def test_zone_override_wins_even_when_default_and_source_are_present():
+    settings = {
+        **SETTINGS,
+        "defaults": {"stops": {"zone_id": "fallback-{stop.OTHER_ZONE}"}},
+        "overrides": {"stops": {"zone_id": "{stop_place.STOPPING_POINT_SHORTNAME}"}},
+    }
+    with temporary_database() as db:
+        create_stops(db)
+        transform(db, settings)
+        assert zones(db) == {"S": None, "P": "Point", "T": None, "U": None}
+
+
+def test_zone_default_template_uses_source_context():
+    settings = {**SETTINGS, "defaults": {"stops": {"zone_id": "fallback-{stop.OTHER_ZONE}"}}}
+    with temporary_database() as db:
+        create_stops(db)
+        transform(db, settings)
+        assert zones(db) == {"S": "20", "P": "10", "T": "fallback-C", "U": "fallback-D"}
+
+
+@pytest.mark.parametrize("features, options", [
+    ({}, {"extract_fares_v1": True}),
+    ({"fares": False}, {"extract_fares_v1": True}),
+    ({"fares": True}, {}),
+])
+@pytest.mark.parametrize("section", ["defaults", "overrides"])
+def test_disabled_fares_or_v1_suppress_zone_configuration(features, options, section):
+    settings = {**SETTINGS, "features": features, "options": options,
+                section: {"stops": {"zone_id": "forced"}}}
+    with temporary_database() as db:
+        create_stops(db)
+        transform(db, settings)
+        assert all(zone is None for zone in zones(db).values())
+        assert db.execute("SELECT name FROM sqlite_temp_master WHERE name = 'map_stop_field_sources'").fetchone() is None
+
+
+@pytest.mark.parametrize("option", ["extract_fares_v1", "extract_fares_v2"])
+def test_fare_options_require_booleans(option):
+    with temporary_database() as db, pytest.raises(ConfigurationError, match=option):
+        FaresTransformer().transform(db, {"features": {"fares": True}, "options": {option: "false"}})
+
+
+def test_missing_zone_column_remains_null():
+    with temporary_database() as db:
+        db.execute("CREATE TABLE dino_stop (VERSION TEXT, STOP_NR TEXT, STOP_NAME TEXT, GLOBAL_ID TEXT)")
+        db.execute("INSERT INTO dino_stop VALUES ('1', '1', 'Station', 'S')")
+        transform(db, SETTINGS)
+        assert zones(db) == {"S": None}
+
+
+V2 = {
+    **SETTINGS,
+    "ids": {**SETTINGS["ids"], "areas": {"mode": "template", "template": "area:{gtfs.canonical}"}},
+    "options": {"extract_fares_v2": True},
+}
+
+
+def create_v2_sources(db):
+    db.execute(
+        "CREATE TABLE dino_fare_zone (VERSION TEXT, FARE_ZONE_NR TEXT, FARE_ZONE_TYPE TEXT, "
+        "FARE_ZONE_LONG_NAME TEXT)"
+    )
+    db.executemany("INSERT INTO dino_fare_zone VALUES (?, ?, ?, ?)", [
+        ("1", "10", "0", "Old"), ("2", "10", "0", "New"),
+        ("1", "20", "0", None), ("1", "30", "1", "Excluded"),
+        ("1", "40", None, "Excluded too"),
+    ])
+    db.execute(
+        "CREATE TABLE dino_stop (VERSION TEXT, STOP_NR TEXT, STOP_NAME TEXT, GLOBAL_ID TEXT, "
+        "FARE_ZONE1_NR TEXT, FARE_ZONE2_NR TEXT, FARE_ZONE3_NR TEXT, "
+        "FARE_ZONE4_NR TEXT, FARE_ZONE5_NR TEXT, FARE_ZONE6_NR TEXT)"
+    )
+    db.executemany("INSERT INTO dino_stop VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+        ("1", "1", "Old", "S", "10", "20", "10", "30", "", "99"),
+        ("2", "1", "New", "S", "10", None, None, None, None, None),
+        ("1", "2", "Another", "T", None, None, None, None, None, "20"),
+    ])
+    db.execute(
+        "CREATE TABLE dino_stop_point (VERSION TEXT, STOP_NR TEXT, STOP_AREA_NR TEXT, "
+        "STOPPING_POINT_NR TEXT, GLOBAL_ID TEXT)"
+    )
+    db.execute("INSERT INTO dino_stop_point VALUES ('1', '1', '1', '1', 'P')")
+
+
+def test_v2_merges_areas_and_assigns_only_stations(caplog):
+    with temporary_database() as db:
+        create_v2_sources(db)
+        transform(db, V2)
+        assert db.execute("SELECT area_id, area_name FROM gtfs_areas ORDER BY area_id").fetchall() == [
+            ("area:1:20", None), ("area:2:10", "New"),
+        ]
+        assert db.execute("SELECT * FROM map_fare_zone_2_areas ORDER BY VERSION, FARE_ZONE_NR").fetchall() == [
+            ("1", "10", "area:2:10"), ("1", "20", "area:1:20"), ("2", "10", "area:2:10"),
+        ]
+        assert db.execute("SELECT * FROM gtfs_stop_areas ORDER BY area_id, stop_id").fetchall() == [
+            ("area:1:20", "S"), ("area:1:20", "T"), ("area:2:10", "S"),
+        ]
+        assert db.execute("SELECT * FROM map_stop_2_stop_areas ORDER BY VERSION, STOP_ID, FARE_ZONE_NR").fetchall() == [
+            ("1", "1", "10", "area:2:10", "S"), ("1", "1", "20", "area:1:20", "S"),
+            ("1", "2", "20", "area:1:20", "T"), ("2", "1", "10", "area:2:10", "S"),
+        ]
+        assert "FARE_ZONE_NR '99'" in caplog.text
+        assert zones(db) == {"S": None, "T": None, "P": None}
+
+
+def test_v2_area_id_template_and_defaults_propagate_to_memberships():
+    settings = {
+        **V2,
+        "defaults": {"areas": {"area_name": "Fallback {fare_zone.FARE_ZONE_NR}"}},
+        "ids": {**V2["ids"], "areas": {"mode": "template", "template": "custom:{fare_zone.FARE_ZONE_NR}"}},
+        "options": {"extract_fares_v1": True, "extract_fares_v2": True},
+    }
+    with temporary_database() as db:
+        create_v2_sources(db)
+        transform(db, settings)
+        assert db.execute("SELECT * FROM gtfs_areas ORDER BY area_id").fetchall() == [
+            ("custom:10", "New"), ("custom:20", "Fallback 20"),
+        ]
+        assert db.execute("SELECT * FROM gtfs_stop_areas ORDER BY area_id, stop_id").fetchall() == [
+            ("custom:10", "S"), ("custom:20", "S"), ("custom:20", "T"),
+        ]
+        assert db.execute("SELECT DISTINCT gtfs_id FROM map_fare_zone_2_areas ORDER BY gtfs_id").fetchall() == [
+            ("custom:10",), ("custom:20",),
+        ]
+        assert zones(db)["S"] == "10"
+
+
+def test_v2_custom_id_template_and_area_name_override():
+    settings = {
+        **V2,
+        "ids": {**V2["ids"], "areas": {"mode": "template", "template": "X-{fare_zone.FARE_ZONE_NR}"}},
+        "overrides": {"areas": {"area_name": "zone {fare_zone.VERSION}"}},
+    }
+    with temporary_database() as db:
+        create_v2_sources(db)
+        transform(db, settings)
+        assert db.execute("SELECT * FROM gtfs_areas ORDER BY area_id").fetchall() == [
+            ("X-10", "zone 2"), ("X-20", "zone 1"),
+        ]
+
+
+@pytest.mark.parametrize("configured", [
+    {"mode": "global"},
+    {"mode": "template", "template": "{fare_zone.UNKNOWN}"},
+])
+def test_v2_invalid_id_configuration_fails(configured):
+    with temporary_database() as db:
+        create_v2_sources(db)
+        with pytest.raises((ConfigurationError, InputError)):
+            transform(db, {**V2, "ids": {**V2["ids"], "areas": configured}})
+
+
+@pytest.mark.parametrize("section", ["defaults", "overrides"])
+@pytest.mark.parametrize("identifier", ["custom", None])
+def test_v2_rejects_area_id_field_mappings(section, identifier):
+    settings = {**V2, section: {"areas": {"area_id": identifier}}}
+    with temporary_database() as db:
+        create_v2_sources(db)
+        with pytest.raises(ConfigurationError, match=rf"id field {section}\.areas\.area_id"):
+            transform(db, settings)
+
+
+def test_v2_rejects_colliding_id_templates():
+    settings = {**V2, "ids": {**V2["ids"], "areas": {"mode": "template", "template": "same"}}}
+    with temporary_database() as db:
+        create_v2_sources(db)
+        with pytest.raises(CollisionError, match="identity collision"):
+            transform(db, settings)
+
+
+def test_v2_requires_matching_fare_zone_version(caplog):
+    with temporary_database() as db:
+        create_v2_sources(db)
+        db.execute("UPDATE dino_fare_zone SET FARE_ZONE_TYPE = '1' WHERE VERSION = '2' AND FARE_ZONE_NR = '10'")
+        transform(db, V2)
+        assert db.execute("SELECT * FROM gtfs_stop_areas WHERE area_id = 'area:1:10'").fetchall() == [
+            ("area:1:10", "S"),
+        ]
+        assert "VERSION '2', FARE_ZONE_NR '10'" in caplog.text
+
+
+def test_v2_disabled_does_not_read_fare_sources_or_create_areas():
+    settings = {**V2, "features": {"fares": False}, "overrides": {"areas": {"area_name": "forced"}}}
+    with temporary_database() as db:
+        create_stops(db)
+        transform(db, settings)
+        assert db.execute("SELECT * FROM gtfs_areas").fetchall() == []
+        assert db.execute(
+            "SELECT name FROM sqlite_master WHERE name = 'map_fare_zone_2_areas'"
+        ).fetchone() is None
+
+
+@pytest.mark.parametrize("features, options", [
+    ({}, {"extract_fares_v2": True}),
+    ({"fares": False}, {"extract_fares_v2": True}),
+    ({"fares": True}, {"extract_fares_v1": True, "extract_fares_v2": False}),
+])
+def test_v2_areas_and_memberships_are_gated(features, options):
+    with temporary_database() as db:
+        create_v2_sources(db)
+        transform(db, {**V2, "features": features, "options": options})
+        assert db.execute("SELECT * FROM gtfs_areas").fetchall() == []
+        assert db.execute("SELECT * FROM gtfs_stop_areas").fetchall() == []
+
+
+def test_v2_missing_area_name_column_uses_configured_default():
+    with temporary_database() as db:
+        db.execute(
+            "CREATE TABLE dino_fare_zone (VERSION TEXT, FARE_ZONE_NR TEXT, FARE_ZONE_TYPE TEXT)"
+        )
+        db.execute("INSERT INTO dino_fare_zone VALUES ('1', '10', '0')")
+        db.execute("CREATE TABLE dino_stop (VERSION TEXT, STOP_NR TEXT, STOP_NAME TEXT, GLOBAL_ID TEXT)")
+        db.execute("INSERT INTO dino_stop VALUES ('1', '1', 'Station', 'S')")
+        transform(db, {**V2, "defaults": {"areas": {"area_name": "Unnamed"}}})
+        assert db.execute("SELECT * FROM gtfs_areas").fetchall() == [("area:1:10", "Unnamed")]
+
+
+@pytest.mark.parametrize("index", range(1, 7))
+def test_v2_reads_each_fare_zone_membership_column(index):
+    with temporary_database() as db:
+        db.execute("CREATE TABLE dino_fare_zone (VERSION TEXT, FARE_ZONE_NR TEXT, FARE_ZONE_TYPE TEXT)")
+        db.execute("INSERT INTO dino_fare_zone VALUES ('1', '10', '0')")
+        db.execute(
+            f"CREATE TABLE dino_stop (VERSION TEXT, STOP_NR TEXT, STOP_NAME TEXT, GLOBAL_ID TEXT, "
+            f"FARE_ZONE{index}_NR TEXT)"
+        )
+        db.execute("INSERT INTO dino_stop VALUES ('1', '1', 'Station', 'S', '10')")
+        transform(db, V2)
+        assert db.execute("SELECT * FROM gtfs_stop_areas").fetchall() == [("area:1:10", "S")]
