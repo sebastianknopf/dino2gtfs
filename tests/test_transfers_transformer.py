@@ -196,6 +196,32 @@ def test_connection_requires_a_common_service_day_of_both_trips():
         assert transfers(db) == [("A1", "B1", "T1", "T4", 4, None)]
 
 
+def test_in_seat_connection_requires_the_same_service_id():
+    with temporary_database() as db:
+        create_tables(db)
+        add_point(db, "A", "1", "1", "A1")
+        add_point(db, "B", "1", "1", "B1")
+        add_service(db, "S")
+        add_service(db, "OTHER")
+        add_trip(db, "T1", "L1", service="S")
+        add_trip(db, "T2", "L2", service="OTHER")
+        add_trip(db, "T3", "L2", service="S")
+        add_time(db, "T1", "A1", "08:00:00", "08:00:00")
+        add_time(db, "T2", "B1", "08:01:00", "08:01:00")
+        add_time(db, "T3", "B1", "08:02:00", "08:02:00")
+        add_connection(db, "4")
+
+        transform(db)
+
+        assert transfers(db) == [("A1", "B1", "T1", "T3", 4, None)]
+
+        db.execute("DELETE FROM gtfs_transfers")
+        db.execute("UPDATE gtfs_trips SET service_id = 'OTHER' WHERE trip_id = 'T3'")
+        transform(db)
+
+        assert transfers(db) == []
+
+
 def test_in_seat_connection_only_uses_last_and_first_stop_of_the_trips():
     with temporary_database() as db:
         create_tables(db)

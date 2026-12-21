@@ -94,6 +94,11 @@ class _ServiceDays:
 
         return self._shared[key]
 
+    def same_service(self, first_trip: str, second_trip: str) -> bool:
+        """Check whether two trips reference the exact same GTFS service."""
+        first, second = self._services.get(first_trip), self._services.get(second_trip)
+        return first is not None and first == second
+
     def of(self, trip: str) -> frozenset[int]:
         """Find the active days of a trip as date ordinals."""
         service = self._services.get(trip)
@@ -399,6 +404,7 @@ class TransfersTransformer(TransformerBase):
             pairs, counts = self._pair_trips(
                 visits, days, origin_trips, destination_trips, self._area_stops[origin], self._area_stops[destination],
                 self._window(row, "ORIG", context), self._window(row, "DEST", context), self._maximum_waiting, True,
+                require_same_service_id=True,
             )
             for from_stop, to_stop, from_trip, to_trip in pairs:
                 transfers.setdefault((from_stop, to_stop, from_trip, to_trip), self._row(
@@ -530,6 +536,7 @@ class TransfersTransformer(TransformerBase):
         self, visits: Mapping[str, list[Visit]], days: "_ServiceDays", origin_trips: list[str],
         destination_trips: list[str], origin_stops: set[str], destination_stops: set[str],
         origin_window: tuple[int, int], destination_window: tuple[int, int], maximum: int, terminal: bool,
+        require_same_service_id: bool = False,
     ) -> tuple[list[tuple[str, str, str, str]], tuple[int, int]]:
         """Connect every feeding trip to the first fetching trip that departs in time and shares a service day.
 
@@ -542,6 +549,7 @@ class TransfersTransformer(TransformerBase):
             if (visit := self._visit(trip, visits, origin_stops, True, terminal)) is not None
             and origin_window[0] <= visit[2] <= origin_window[1]
         )
+        
         departures = sorted(
             (visit[3], trip, visit[1])
             for trip in destination_trips
@@ -553,11 +561,19 @@ class TransfersTransformer(TransformerBase):
         pairs = []
         for arrival, from_trip, from_stop in arrivals:
             for departure, to_trip, to_stop in departures:
-                if departure >= arrival and to_trip != from_trip and days.shared(from_trip, to_trip):
-                    if departure - arrival <= maximum:
-                        pairs.append((from_stop, to_stop, from_trip, to_trip))
+                if departure < arrival or to_trip == from_trip:
+                    continue
 
-                    break
+                if require_same_service_id:
+                    services_match = days.same_service(from_trip, to_trip) and days.shared(from_trip, to_trip)
+                else:
+                    services_match = days.shared(from_trip, to_trip)
+                if not services_match:
+                    continue
+
+                if departure - arrival <= maximum:
+                    pairs.append((from_stop, to_stop, from_trip, to_trip))
+                break
 
         return pairs, (len(arrivals), len(departures))
 
