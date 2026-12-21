@@ -6,13 +6,13 @@ from typing import Any
 
 from dino2gtfs.domain.diagnostics import MISSING_SOURCE
 from dino2gtfs.domain.errors import CollisionError, ConfigurationError, InputError
-from dino2gtfs.domain.field_mapping import FieldMapper
+from dino2gtfs.domain.field_mapping import FieldMapper, SourceLookup
 from dino2gtfs.transformers.base_transformer import TransformerBase, required_source_value as _required
 
 LOGGER = logging.getLogger(__name__)
 
 # GTFS fields written by this transformer
-GTFS_FIELDS = ("agency_id", "agency_name")
+GTFS_FIELDS = ("agency_id", "agency_name", "agency_url", "agency_phone")
 # DINO columns identifying an operator (canonical ID components)
 OPERATOR_KEY = ("VERSION", "OP_CODE")
 # DINO columns providing the agency name, in order of preference
@@ -58,9 +58,10 @@ class AgencyTransformer(TransformerBase):
                 raise ConfigurationError(f"{section}.agency.agency_lang must be a non-empty string or null")
 
         configured_agency = self.apply_configuration({}, defaults, overrides)
-        for field in ("agency_url", "agency_timezone"):
-            if field not in configured_agency:
-                raise ConfigurationError(f"defaults.agency.{field} or overrides.agency.{field} must be configured")
+        if "agency_timezone" not in configured_agency:
+            raise ConfigurationError(
+                "defaults.agency.agency_timezone or overrides.agency.agency_timezone must be configured"
+            )
 
         template = self.make_id_template(settings, "agency", {"operator": "operator.din"})
 
@@ -74,7 +75,12 @@ class AgencyTransformer(TransformerBase):
             raise InputError("operator.din requires OP_CODE and at least one public name column")
 
         self.validate_template_fields(template, {"operator": columns})
-        mapper = FieldMapper(database, "agency", defaults, overrides, {"operator": "operator"})
+        mapper = FieldMapper(
+            database, "agency", defaults, overrides,
+            {"operator": "operator", "operator_branch_office": "operator_branch_office"},
+        )
+        
+        office_lookup = SourceLookup(database)
 
         # Step 3: merge operators by OP_CODE; the last operator.din entry wins
         operators: dict[str, tuple[str, str, int, dict[str, object]]] = {}
@@ -86,7 +92,22 @@ class AgencyTransformer(TransformerBase):
                 raise InputError(f"operator.din row {rowid}: OP_CODE is required")
 
             name = next((row[column] for column in NAME_COLUMNS if isinstance(row.get(column), str) and row[column].strip()), None)
-            values = mapper.apply({"agency_name": name}, {"operator": row}, f"operator.din row {rowid}")
+            office = office_lookup.last("operator_branch_office", {
+                "VERSION": row.get("VERSION"), "OP_CODE": code,
+            })
+            
+            agency_values = {"agency_name": name, "agency_url": None, "agency_phone": None}
+            if office is not None:
+                for field, column in (("agency_phone", "OBO_PUBLIC_PHONE"), ("agency_url", "OBO_URL")):
+                    if office.get(column) is not None:
+                        agency_values[field] = office[column]
+           
+            values = mapper.apply(
+                agency_values,
+                {"operator": row, "operator_branch_office": office},
+                f"operator.din row {rowid}",
+            )
+            
             name = values["agency_name"]
             if not isinstance(name, str) or not name.strip():
                 raise InputError(f"operator.din row {rowid}: public operator name is required for {code!r}")

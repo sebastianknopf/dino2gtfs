@@ -82,6 +82,39 @@ def test_agency_field_templates_use_last_operator_and_preserve_default_precedenc
         )
 
 
+def test_agency_uses_last_matching_operator_branch_office_and_maps_its_fields():
+    with temporary_database() as db:
+        db.execute("CREATE TABLE dino_operator (VERSION TEXT, OP_CODE TEXT, OP_LONG_NAME TEXT)")
+        db.executemany("INSERT INTO dino_operator VALUES (?, ?, ?)", [
+            ("1", "A", "First version"), ("2", "A", "Last version"),
+        ])
+        db.execute(
+            "CREATE TABLE dino_operator_branch_office "
+            "(VERSION TEXT, OP_CODE TEXT, OBO_PUBLIC_PHONE TEXT, OBO_URL TEXT, OBO_NAME TEXT)"
+        )
+        db.executemany("INSERT INTO dino_operator_branch_office VALUES (?, ?, ?, ?, ?)", [
+            ("1", "A", "111", "https://first.example", "First office"),
+            ("2", "A", "222", "https://old.example", "Older office"),
+            ("2", "A", "333", "https://last.example", "Last office"),
+        ])
+        settings = {
+            **SETTINGS,
+            "defaults": {"agency": {
+                "agency_timezone": "UTC", "agency_phone": "{operator_branch_office.OBO_PUBLIC_PHONE}",
+                "agency_lang": "{operator_branch_office.OBO_NAME}",
+            }},
+            "overrides": {"agency": {"agency_email": "{operator_branch_office.OBO_NAME}@example.org"}},
+        }
+
+        transform(db, settings)
+
+        assert db.execute(
+            "SELECT agency_name, agency_url, agency_phone, agency_lang, agency_email FROM gtfs_agency"
+        ).fetchone() == (
+            "Last version", "https://last.example", "333", "Last office", "Last office@example.org",
+        )
+
+
 @pytest.mark.parametrize("section,source_name", [("defaults", "Source"), ("overrides", "Configured")])
 def test_configured_agency_name_precedence_and_additional_fields(section, source_name):
     settings = {**SETTINGS, "defaults": {"agency": {
