@@ -31,7 +31,7 @@ DINO route positions of type `-1` (pass-through) and `5` (operational/non-passen
 
 ### 1.4 Routes, Connections and Ancillary Data
 
-GTFS routes group compatible DINO lines by public line, assigned operator and externally mapped mode. Operator differences create distinct routes. Source variants and directions are represented primarily through trips, stop times and shapes. `connection.din` confirmed same-vehicle through connections correspond to `transfers.txt.transfer_type=4`; reboarding type 5 is reserved for explicitly supported source semantics. Static interchange definitions and expanded area-to-area walking connections correspond to GTFS transfers where valid. Each directed DINO area-to-area footpath expands to every applicable origin-platform/destination-platform pair. DINO fare-zone membership maps to Fares v2 `areas.txt` and `stop_areas.txt`, with overlapping memberships preserved. Network assignments, booking rules, operational vehicle blocks and non-passenger operational content are outside this target profile.
+GTFS routes group compatible DINO lines by public line, assigned operator and externally mapped mode. Operator differences create distinct routes. Source variants and directions are represented primarily through trips, stop times and shapes. `connection.din` confirmed same-vehicle through connections correspond to `transfers.txt.transfer_type=4`; paired trips must have the same GTFS `service_id` (not merely overlapping service dates), and that service must be active. Reboarding type 5 is reserved for explicitly supported source semantics. Static interchange definitions and expanded area-to-area walking connections correspond to GTFS transfers where valid. Each directed DINO area-to-area footpath expands to every applicable origin-platform/destination-platform pair. DINO fare-zone membership maps to Fares v2 `areas.txt` and `stop_areas.txt`, with overlapping memberships preserved. Network assignments, booking rules, operational vehicle blocks and non-passenger operational content are outside this target profile.
 
 `notices.txt`, `notice_assignments.txt` and `trip_segments.txt` are treated as normative **within this project's GTFS target profile**, based on PR #638. The upstream proposal's final accepted state is not presumed. Notice text is deterministically truncated only when necessary for the pinned target schema. No notice translation is inferred. 
 
@@ -128,10 +128,13 @@ Every row below is expressed as **GTFS field > DINO origin > conversion/constrai
 |---|---|---|
 | `agency_id` | operator.din OP_Code, referenced by line.din OP_Code | R/E: agency for each line is its operator; use external operator mapping when configured |
 | `agency_name` | operator.din: operator display/name fields | D/C: passenger-facing name |
-| `agency_url` | authoritative feed/operator configuration | E: required, never fabricate |
+| `agency_url` | `operator_branch_office.din.OBO_URL` for the selected operator's `VERSION` and `OP_CODE`; otherwise authoritative feed/operator configuration | C/E: use `OBO_URL` from the last matching office row when non-null; require a configured fallback when absent; never fabricate |
 | `agency_timezone` | externally configured IANA timezone | E: no DST-specific shifting of DINO service-time offsets |
 | `agency_lang` | configuration / verified operator language | E/C |
-| `agency_phone, agency_email, agency_fare_url` | operator.din / operator_branch_office.din, if matching contact fields exist | C: only public contact endpoints |
+| `agency_phone` | `operator_branch_office.din.OBO_PUBLIC_PHONE` for the selected operator's `VERSION` and `OP_CODE` | C: use `OBO_PUBLIC_PHONE` from the last matching office row when non-null |
+| `agency_email, agency_fare_url` | operator.din / operator_branch_office.din, if matching contact fields exist | C: only public contact endpoints |
+
+For each merged `OP_CODE`, the last `operator.din` row selects the operator version. The office lookup matches that row's `VERSION` and `OP_CODE`, then uses the last matching `operator_branch_office.din` row. Mapping templates can reference both `operator` and `operator_branch_office`; configured defaults remain fallbacks for missing or blank extracted values, and overrides take precedence. `agency_timezone` remains externally configured.
 
 ### `stops.txt`
 
@@ -229,7 +232,7 @@ Every row below is expressed as **GTFS field > DINO origin > conversion/constrai
 | `transfer_type` | transfer_matrix.din / interchange_definition.din SECURED_INTERCHANGE / interchange_validity.din | C: only static verified minimum/forbidden/recommended transfer semantics; do not publish dynamic guarantees |
 | `min_transfer_time` | stop_footpath.din walking time; transfer_matrix.din transfer time | C: integer seconds, only when semantically minimum |
 | `from_route_id, to_route_id, from_trip_id, to_trip_id` | interchange_definition.din + interchange_validity.din | C: trip-specific constraints only when resolvable |
-| `other fields including linked-trip fields` | connection.din + vehicle_block.din | C: connection.din same-vehicle through-services -> transfer_type=4, with from_trip_id and to_trip_id required; GTFS transfer_type=5 only for explicit same-vehicle reboarding, never inferred; omit operational blocks |
+| `other fields including linked-trip fields` | connection.din + vehicle_block.din | C: connection.din same-vehicle through-services -> transfer_type=4, with from_trip_id and to_trip_id required and identical `service_id` values (an earlier trip with a different but date-overlapping service is not eligible); the service must be active. GTFS transfer_type=5 only for explicit same-vehicle reboarding, never inferred; omit operational blocks |
 
 ### `pathways.txt`
 
@@ -428,7 +431,7 @@ The inventory below is for **source ingestion and join planning**. Field names a
 | `transfer_matrix.din` | `VERSION`, `ORIGIN_TMOT_NR`, `DEST_TMOT_NR`, `TIME` |
 | `vehicle_type.din` |  |
 | `operator.din` | `VERSION`, `OP_CODE`, `OP_BRANCH_NR`, `OP_SHORT_NAME`, `OP_LONG_NAME`, `OP_PUBLIC_SHORT`, `OP_LICENCE_NAME`, `OP_TRADING_NAME`, `OP_VAT_REGISTER` |
-| `operator_branch_office.din` |  |
+| `operator_branch_office.din` | `VERSION`, `OP_CODE`, `OBO_PUBLIC_PHONE`, `OBO_URL` |
 | `depot.din` | `VERSION`, `DEPOT_NR`, `DEPOT_TEXT`, `DEPOT_ABBREV` |
 | `branch.din` | `VERSION`, `BRANCH_NR` |
 | `timing_pattern.din` | `VERSION`, `LINE_NR`, `STR_LINE_VAR`, `LINE_DIR_NR`, `LINE_CONSEC_NR`, `TIMING_GROUP_NR`, `TT_REL`, `STOPPING_TIME` |

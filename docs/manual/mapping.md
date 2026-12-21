@@ -24,7 +24,9 @@ The following values describe the transformer behavior **without a configured fi
 | Entity | Field | Implemented value or fallback |
 |---|---|---|
 | `agency` | `agency_name` | First nonblank operator value among `OP_TRADING_NAME`, `OP_LONG_NAME`, and `OP_PUBLIC_SHORT`; an agency name is required. |
-| `agency` | `agency_url`, `agency_timezone` | No implementation default; both must be configured and resolve to nonblank values. |
+| `agency` | `agency_url` | The `OBO_URL` from the last matching `operator_branch_office` row for the selected operator version and code, when non-`null`; otherwise a configured default or override must resolve to a nonblank value. |
+| `agency` | `agency_timezone` | No implementation default; a configured default or override must resolve to a nonblank value. |
+| `agency` | `agency_phone` | The `OBO_PUBLIC_PHONE` from the last matching `operator_branch_office` row for the selected operator version and code, when non-`null`; otherwise `null` unless configured. |
 | `stops` | `stop_name` | Station `STOP_NAME`; boarding stops use their parent station's name. A nonblank name is required. |
 | `stops` | `stop_code` | Station `STOP_SHORTNAME` or boarding-point `STOPPING_POINT_SHORTNAME`. |
 | `stops` | `stop_lat`, `stop_lon` | WGS84 coordinates from the stop; for boarding stops, use the point, then area, then station coordinates. Missing coordinates fall back to `0.0` with a warning, after configured defaults are considered. |
@@ -65,7 +67,9 @@ The route description is filled only when missing. Each trip's short name is rep
 ### `agency`
 
 - **Fields:** `agency_name`, `agency_url`, `agency_timezone`, `agency_lang`, `agency_phone`, `agency_fare_url`, `agency_email`, `cemv_support`.
-- **DINO Context:** `operator` (the last operator row for the merged operator code).
+- **DINO Context:**
+  - `operator`: the last operator row for the merged operator code.
+  - `operator_branch_office`: the last office row matching that operator row's `VERSION` and `OP_CODE`.
 
 ### `stops`
 
